@@ -12,7 +12,7 @@ from decimal import Decimal
 from aiohttp import web
 from .rules import KINDS,elo_change,mode_rules,round_robin,rank_rows,bracket_pairs
 from .security import hash_password,verify_password,token_pair,token_digest
-from dart_engine import Match,Rules,Visit
+from dart_engine import Match,Rules,Visit,scoring_integer,scoring_boolean
 
 HERE=Path(__file__).resolve().parent
 COOKIE='stingrays_v2_session'
@@ -1069,14 +1069,17 @@ async def throw(req):
         g=unpack_game(m);previous=pack_game(g)
         before=g.remaining[g.current];player=g.current;leg_number=g.leg_number
         try:
-            v=g.submit(player,int(d['points']),darts=int(d.get('darts',3)),checkout_attempts=int(d.get('checkout_attempts',0)),
-                       checkout=bool(d.get('checkout',False)),bullfinish=bool(d.get('bullfinish',False)))
-        except (ValueError,KeyError) as exc:raise web.HTTPBadRequest(text=str(exc))
+            v=g.submit(player,scoring_integer(d['points'],'Score'),
+                        darts=scoring_integer(d.get('darts',3),'Darts'),
+                        checkout_attempts=scoring_integer(d.get('checkout_attempts',0),'Doppelversuche'),
+                        checkout=scoring_boolean(d.get('checkout',False),'Checkout'),
+                        bullfinish=scoring_boolean(d.get('bullfinish',False),'Bullfinish'))
+        except (ValueError,KeyError,TypeError,OverflowError) as exc:raise web.HTTPBadRequest(text=str(exc))
         current=pack_game(g)
         # One persistent leg per match/leg index; visit numbers are per player and leg.
         leg=await db.fetchrow(f'''INSERT INTO {SCHEMA}.match_legs(match_id,leg_number,starter_id)
-          VALUES($1,$2,$3) ON CONFLICT(match_id,leg_number) DO UPDATE SET leg_number=EXCLUDED.leg_number
-          RETURNING id''',mid,leg_number+1,m['player1_id'] if (leg_number%2)==0 else m['player2_id'])
+          VALUES($1,$2,$3) ON CONFLICT(match_id,leg_number) DO UPDATE SET starter_id=EXCLUDED.starter_id
+          RETURNING id''',mid,leg_number+1,m['player1_id'] if previous['first_throw']==0 else m['player2_id'])
         player_id=m['player1_id'] if player==0 else m['player2_id']
         visit_no=sum(1 for old in previous['visits'] if old['leg_index']==leg_number and old['player']==player)+1
         await db.execute(f'''INSERT INTO {SCHEMA}.throws(match_id,leg_id,player_id,visit_number,points,darts,
@@ -1120,17 +1123,23 @@ async def undo_visit(req):
         claim=await db.fetchrow(f'SELECT account_id,token_hash,lease_until FROM {SCHEMA}.match_claims WHERE match_id=$1',mid)
         if not claim or claim['account_id']!=a['id'] or claim['token_hash']!=token_digest(req.cookies.get(COOKIE,'')) or claim['lease_until']<=datetime.now(timezone.utc):
             raise web.HTTPConflict(text='Dieses Match gehört nicht zu deiner aktuellen Sitzung')
-        if m['state_version']!=int(d.get('version',-1)):raise web.HTTPConflict(text='Spielstand wurde bereits geändert')
-        revision=await db.fetchrow(f"SELECT previous_state,new_state FROM {SCHEMA}.match_revisions WHERE match_id=$1 AND action='throw' ORDER BY id DESC LIMIT 1",mid)
+        try:expected_version=scoring_integer(d.get('version',-1),'Spielstandversion')
+        except (ValueError,TypeError,OverflowError) as exc:raise web.HTTPBadRequest(text=str(exc))
+        if m['state_version']!=expected_version:raise web.HTTPConflict(text='Spielstand wurde bereits geändert')
         current=as_json(m['state'])
+        # Match the current persisted state, not the most recent (possibly undone) throw.
+        revision=await db.fetchrow(f"""SELECT previous_state,new_state FROM {SCHEMA}.match_revisions
+            WHERE match_id=$1 AND action='throw' AND new_state=$2::jsonb
+            ORDER BY id DESC LIMIT 1""",mid,json.dumps(current))
         if not revision or as_json(revision['new_state'])!=current:raise web.HTTPConflict(text='Keine letzte Aufnahme gefunden')
         previous=as_json(revision['previous_state'])
         if len(current.get('visits',[]))!=len(previous.get('visits',[]))+1:raise web.HTTPConflict(text='Ungültiger Spielstand')
         last=current['visits'][-1]
         player=m['player1_id'] if last['player']==0 else m['player2_id']
         leg=int(last['leg_index'])+1
+        visit_no=sum(1 for v in current['visits'] if v['leg_index']==last['leg_index'] and v['player']==last['player'])
         throw_id=await db.fetchval(f'''SELECT t.id FROM {SCHEMA}.throws t JOIN {SCHEMA}.match_legs l ON l.id=t.leg_id
-           WHERE t.match_id=$1 AND l.leg_number=$2 AND t.player_id=$3 ORDER BY t.id DESC LIMIT 1''',mid,leg,player)
+           WHERE t.match_id=$1 AND l.leg_number=$2 AND t.player_id=$3 AND t.visit_number=$4''',mid,leg,player,visit_no)
         if throw_id is None:raise web.HTTPConflict(text='Archivaufnahme nicht gefunden')
         await db.execute(f'DELETE FROM {SCHEMA}.throws WHERE id=$1',throw_id)
         if last.get('checkout'):

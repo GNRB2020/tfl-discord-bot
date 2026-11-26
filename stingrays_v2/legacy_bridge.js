@@ -3,6 +3,15 @@
  const qs=new URLSearchParams(location.search),mid=qs.get('match'),freeMode=qs.get('free')==='1';
  if(!mid){location.replace('/dart/v2/');return}
  let version=0,completed=false,meta={};
+ const dartValues=[...new Set([0,25,50,...Array.from({length:20},(_,i)=>i+1),...Array.from({length:20},(_,i)=>2*(i+1)),...Array.from({length:20},(_,i)=>3*(i+1))])];
+ const pairValues=new Set(dartValues.flatMap(a=>dartValues.map(b=>a+b)));
+ function finishChoices(rest,finals){
+   return [1,2,3].filter(n=>finals.some(last=>n===1?rest===last:n===2?dartValues.includes(rest-last):pairValues.has(rest-last)));
+ }
+ function checkoutChoices(rest,doubleOut=true){
+   return finishChoices(rest,doubleOut?[...Array.from({length:20},(_,i)=>2*(i+1)),50]:dartValues.filter(v=>v>0));
+ }
+ function bullChoices(rest){return finishChoices(rest,[50]);}
  const back=()=>{if(window.opener&&!window.opener.closed){window.close();return}location.assign(freeMode?'/dart/v2/':'/dart/v2/?competition='+encodeURIComponent(qs.get('competition')||''))};
  const base=(freeMode?'/dart/v2/api/free-x01/':'/dart/v2/api/matches/')+encodeURIComponent(mid);
  async function req(path='',data){const r=await fetch(base+path,{method:data===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:{'Accept':'application/json','Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const txt=await r.text();let obj={};try{obj=JSON.parse(txt)}catch{}if(!r.ok)throw Error(obj.error||txt||'HTTP '+r.status);return obj}
@@ -13,7 +22,7 @@
    const stats=[0,1].map(i=>{const items=visits.filter(v=>v.player===i),d=items.reduce((v,x)=>v+(x.darts||3),0);return {average:d?items.reduce((v,x)=>v+(v.bust?0:(v.score||0)),0)*3/d:0}});
    return {...state,kind:'x01',names:state.names||[meta.player1,meta.player2],rules,remaining:rest,current,
       legs:state.legs||[raw.legs1||0,raw.legs2||0],sets:state.sets||[raw.sets1||0,raw.sets2||0],
-      done:!!state.done||raw.status==='finished',can_checkout:state.done?[]:possible(rest[current]),
+      done:!!state.done||raw.status==='finished',can_checkout:state.done?[]:checkoutChoices(rest[current],rules.double_out!==false),
       current_stats:stats,last:visits.slice(-8),history:visits,can_undo:raw.status==='running'&&visits.length>0,summary:raw.summary||null,
       advancement:raw.advancement||null};
  }
@@ -71,7 +80,7 @@
      if(name==='Statistiken')body.append(statsGrid(data,data.statisticalRows));
      else if(name==='Bestleistungen')body.append(statsGrid(data,data.bestRows));
      else if(name==='Spielinfo'){
-       const info=[['Spielstand',...(S?.legs||[0,0])],...(S?.rules?.mode==='sets'?[['Sets',...(S?.sets||[0,0])]]:[]),
+       const info=[['Gewonnene Legs',...data.totalLegs],...(S?.rules?.mode==='sets'?[['Sets',...(S?.sets||[0,0])]]:[]),
          ['Modus',...(S?.rules?.mode==='sets'?['Sets','Sets']:['Legs','Legs'])],
          ['Startpunkte',S?.rules?.start_score||501,S?.rules?.start_score||501],
          ['Status',finished?'Beendet':'Laufend',finished?'Beendet':'Laufend']];
@@ -94,7 +103,8 @@
  function showLiveStats(mode){statsReport(false,mode==='best'?'Bestleistungen':'Statistiken')}
  function showBoard(){
   if(!S?.names)return;
-  document.getElementById('v2LegScore').textContent=(S.legs?.[0]||0)+' : '+(S.legs?.[1]||0);
+  const displayedLegs=S.done&&S.rules?.mode==='sets'?getStats().totalLegs:S.legs;
+  document.getElementById('v2LegScore').textContent=(displayedLegs?.[0]||0)+' : '+(displayedLegs?.[1]||0);
   document.getElementById('v2SetScore').textContent='SETS '+(S.sets?.[0]||0)+' : '+(S.sets?.[1]||0);document.getElementById('v2SetScore').hidden=S.rules?.mode!=='sets';
   document.getElementById('v2MatchFormat').textContent=S.rules?.mode==='sets'?'Best of '+S.rules.best_of_sets+' Sets':'Best of '+S.rules?.max_legs+' Legs';
   // Update visible averages from the entire persisted match history on every redraw.
@@ -123,10 +133,10 @@
    const note=document.createElement('p');note.textContent='Wie viele Darts wurden benötigt? Ein Klick bucht den Checkout direkt.';mask.append(note);
    const row=document.createElement('div');row.className='v2-checkout-actions';mask.append(row);
    let bull=null;
-   if(remainder>=50){const b=document.createElement('label');b.className='v2-bull-choice';bull=document.createElement('input');bull.type='checkbox';b.append(bull,document.createTextNode(' Bullfinish'));mask.append(b)}
+   if(bullChoices(remainder).some(n=>choices.includes(n))){const b=document.createElement('label');b.className='v2-bull-choice';bull=document.createElement('input');bull.type='checkbox';b.append(bull,document.createTextNode(' Bullfinish'));mask.append(b)}
    const help=document.createElement('small');help.textContent='Tipp: 1, 2 oder 3 auf dem Zahlenfeld lange halten, um direkt auszuchecken.';mask.append(help);
    const cancel=document.createElement('button');cancel.textContent='Abbrechen';cancel.onclick=closeModal;
-   for(const darts of choices){const button=document.createElement('button');button.textContent=darts+' Dart'+(darts>1?'s':'');button.className='green';button.onclick=()=>{const isBull=!!bull?.checked;closeModal();send(remainder,{checkout:true,darts,bullfinish:isBull,checkout_attempts:1})};row.append(button)}
+   for(const darts of choices){const button=document.createElement('button');button.textContent=darts+' Dart'+(darts>1?'s':'');button.className='green';button.onclick=()=>{const isBull=!!bull?.checked;if(isBull&&!bullChoices(remainder).includes(darts)){err('Bullfinish mit dieser Dartanzahl nicht möglich');return}closeModal();send(remainder,{checkout:true,darts,bullfinish:isBull,checkout_attempts:1})};row.append(button)}
    row.append(cancel);$('modalContent').replaceChildren(mask);$('modal').classList.remove('hide');
  };
  // Existing generic 1/2/3 HOLD row is redundant. Long-holding number-pad keys
@@ -152,7 +162,7 @@
  const oldScreen=screen;screen=function(id){if(id==='loginView'||id==='menuView'||id==='configView'){back();return}oldScreen(id)};
  for(const id of ['homebtn','logout'])document.getElementById(id).onclick=back;
  const undo=document.createElement('button');undo.textContent='↶ LETZTE AUFNAHME ZURÜCK';undo.type='button';undo.style.cssText='background:#37495f;border:1px solid #c7a86a;color:white;font-weight:800';
- undo.onclick=async()=>{if(!S?.can_undo||!confirm('Letzte Aufnahme zurücknehmen?'))return;try{S=await api('undo',{});entry='';closeModal();showMatch()}catch(e){err(e.message)}};
+ undo.onclick=async()=>{if(busy||!S?.can_undo||!confirm('Letzte Aufnahme zurücknehmen?'))return;busy=true;undo.disabled=true;try{S=await api('undo',{});entry='';closeModal();showMatch()}catch(e){err(e.message)}finally{busy=false;undo.disabled=!S?.can_undo}};
  document.querySelector('#scorerView .columns .box')?.append(undo);
  // All started games, including free X01, must have an explicit exit action.
  const abandon=document.createElement('button');abandon.type='button';abandon.textContent='SPIEL ABBRECHEN';
