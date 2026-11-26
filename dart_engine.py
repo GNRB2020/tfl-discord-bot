@@ -6,13 +6,47 @@ from typing import Literal
 DOUBLES = set(range(2, 41, 2)) | {50}
 SINGLES = set(range(1, 21)) | {25, 50}
 TRIPLES = {3 * n for n in range(1, 21)}
-ONE_DART = DOUBLES
-TWO_DART = {a + b for a in (SINGLES | DOUBLES | TRIPLES) for b in DOUBLES}
-THREE_DART = {a + b + c for a in (SINGLES | DOUBLES | TRIPLES) for b in (SINGLES | DOUBLES | TRIPLES) for c in DOUBLES}
+# Zero represents a missed dart. A checkout must end on a scoring dart.
+DART_VALUES = {0} | SINGLES | DOUBLES | TRIPLES
+TWO_SCORES = {a + b for a in DART_VALUES for b in DART_VALUES}
+THREE_SCORES = {a + b for a in TWO_SCORES for b in DART_VALUES}
 
 
-def possible_checkout_darts(rest: int) -> list[int]:
-    return [n for n, values in ((1, ONE_DART), (2, TWO_DART), (3, THREE_DART)) if rest in values]
+def _finish_routes(finals):
+    return (set(finals), {a + b for a in DART_VALUES for b in finals},
+            {a + b for a in TWO_SCORES for b in finals})
+
+
+ONE_DART, TWO_DART, THREE_DART = _finish_routes(DOUBLES)
+DOUBLE_ROUTES = (ONE_DART, TWO_DART, THREE_DART)
+SINGLE_ROUTES = _finish_routes(DART_VALUES - {0})
+BULL_ROUTES = _finish_routes({50})
+NON_BULL_DOUBLE_ROUTES = _finish_routes(DOUBLES - {50})
+NON_BULL_SINGLE_ROUTES = _finish_routes(DART_VALUES - {0, 50})
+
+
+def possible_checkout_darts(rest: int, double_out: bool = True) -> list[int]:
+    routes = DOUBLE_ROUTES if double_out else SINGLE_ROUTES
+    return [n for n, values in enumerate(routes, 1) if rest in values]
+
+
+def possible_bullfinish_darts(rest: int) -> list[int]:
+    return [n for n, values in enumerate(BULL_ROUTES, 1) if rest in values]
+
+
+def scoring_integer(value, field='Wert'):
+    # Accept legacy integer strings, but never silently truncate floats or bools.
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and value.strip().lstrip('-').isdigit():
+        return int(value)
+    raise ValueError(f'{field}: ganze Zahl erforderlich')
+
+
+def scoring_boolean(value, field='Wert'):
+    if type(value) is not bool:
+        raise ValueError(f'{field}: Boolean erforderlich')
+    return value
 
 
 @dataclass(frozen=True)
@@ -69,22 +103,27 @@ class Match:
                bullfinish: bool = False) -> Visit:
         if self.done or player != self.current:
             raise ValueError('Match ended or wrong player')
-        if not isinstance(points, int) or not 0 <= points <= 180:
-            raise ValueError('Score must be 0..180')
-        if not isinstance(darts, int) or darts not in (1, 2, 3):
+        if type(points) is not int or points not in THREE_SCORES:
+            raise ValueError('Score mit drei Darts nicht möglich')
+        if type(darts) is not int or darts not in (1, 2, 3):
             raise ValueError('Darts must be 1..3')
-        if not isinstance(checkout_attempts, int) or not 0 <= checkout_attempts <= darts:
+        if type(checkout_attempts) is not int or not 0 <= checkout_attempts <= darts:
             raise ValueError('Invalid checkout attempt count')
+        if type(checkout) is not bool or type(bullfinish) is not bool:
+            raise ValueError('Ungültiger Checkout-Status')
         if bullfinish and not checkout:
             raise ValueError('Bullfinish requires checkout')
         remaining = self.remaining[player]
         if checkout:
             if points != remaining:
                 raise ValueError('Checkout must equal remaining score')
-            if self.rules.double_out and darts not in possible_checkout_darts(remaining):
-                raise ValueError('Checkout impossible with selected dart count')
-            if bullfinish and not (remaining == 50 or (darts == 2 and remaining - 50 in (SINGLES | DOUBLES | TRIPLES)) or (darts == 3 and remaining - 50 in TWO_DART)):
-                raise ValueError('No bull finish route')
+            if darts not in possible_checkout_darts(remaining, self.rules.double_out):
+                raise ValueError('Checkout mit dieser Dartanzahl nicht möglich')
+            if bullfinish and darts not in possible_bullfinish_darts(remaining):
+                raise ValueError('Bullfinish mit dieser Dartanzahl nicht möglich')
+            non_bull = NON_BULL_DOUBLE_ROUTES if self.rules.double_out else NON_BULL_SINGLE_ROUTES
+            if remaining not in non_bull[darts - 1] and darts in possible_bullfinish_darts(remaining):
+                bullfinish = True
             if checkout_attempts < 1:
                 checkout_attempts = 1
         else:
@@ -95,16 +134,32 @@ class Match:
         if checkout and bust:
             raise ValueError('Invalid checkout')
         visit = Visit(player, points, darts, checkout_attempts, checkout, bullfinish, bust, self.leg_number)
+        self._record_visit(visit)
+        return visit
+
+    def _record_visit(self, visit: Visit):
+        """Apply a validated visit, or replay a previously persisted legacy visit."""
+        player = visit.player
         self.visits.append(visit)
-        if checkout:
+        if visit.checkout:
+            self.remaining[player] = 0
             self.legs[player] += 1
             self.leg_number += 1
             self._finish_leg(player)
         else:
-            if not bust:
-                self.remaining[player] = left
+            if not visit.bust:
+                self.remaining[player] -= visit.score
             self.current = 1 - player
-        return visit
+
+    @classmethod
+    def replay(cls, rules, names, visits, starter=0):
+        game = cls(rules, names)
+        game.current = game.first_throw = starter
+        for visit in visits:
+            if game.done or visit.player != game.current or visit.leg_index != game.leg_number:
+                raise ValueError('Ungültige gespeicherte Aufnahmefolge')
+            game._record_visit(visit)
+        return game
 
     def _finish_leg(self, winner: int):
         r = self.rules
@@ -185,16 +240,18 @@ class Match:
                         if count == limit:
                             break
                 first_darts[str(limit)] = round(3 * total_score / total_darts, 2) if total_darts else None
-            scoring_bands = {str(t): sum(v.score >= t and not v.bust for v in visits)
-                             for t in (60, 80, 100, 140, 180)}
+            scoring_bands = {str(lo): sum(lo <= v.score < hi and not v.bust for v in visits)
+                             for lo, hi in ((60, 80), (80, 100), (100, 140), (140, 171), (171, 181))}
+            # Keep the existing 180 field as a separate exact-score indicator.
+            scoring_bands['180'] = sum(v.score == 180 and not v.bust for v in visits)
             result.append({
                 'player': self.names[player],
                 'by_leg': by_leg, 'first_darts': first_darts, 'scoring_bands': scoring_bands,
                 'average': round(scored / thrown * 3, 2) if thrown else 0,
                 'first9': round(sum(p for p, d in first9) / sum(d for p, d in first9) * 3, 2) if first9 else 0,
                 'checkout_percentage': round(finishes / attempts * 100, 2) if attempts else 0,
-                'visits_95_plus': sum(v.score >= 95 and not v.bust for v in visits),
-                'visits_133_plus': sum(v.score >= 133 and not v.bust for v in visits),
+                'visits_95_plus': sum(95 <= v.score < 100 and not v.bust for v in visits),
+                'visits_133_plus': sum(133 <= v.score < 140 and not v.bust for v in visits),
                 'visits_171_plus': sum(v.score >= 171 and not v.bust for v in visits),
                 'lowdarts': lowdarts,
                 'bullfinishes': sum(v.bullfinish for v in visits),
