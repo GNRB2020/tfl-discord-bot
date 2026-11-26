@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 from aiohttp import web
-from dart_engine import Match, Rules, Visit, possible_checkout_darts
+from dart_engine import Match, Rules, Visit, possible_checkout_darts, scoring_integer, scoring_boolean
 from .rules import mode_rules
 from .api import actor, body, pool, uid, as_json, response, pack_game
 
@@ -69,7 +69,8 @@ async def start(req):
         if r['status'] not in ('open','running'):raise web.HTTPConflict(text='Training bereits beendet oder abgebrochen')
         g=unpack(r)
         if not as_json(r['state']):
-            starter=int(d.get('starter',0))
+            try:starter=scoring_integer(d.get('starter',0),'Startspieler')
+            except (ValueError,TypeError,OverflowError) as exc:raise web.HTTPBadRequest(text=str(exc))
             if starter not in (0,1):raise web.HTTPBadRequest(text='Startspieler ungültig')
             g.current=g.first_throw=starter
         state=pack_game(g)
@@ -84,11 +85,16 @@ async def throw(req):
       async with db.transaction():
         r=await get_row(db,mid,True);access(a,r)
         if r['status']!='running':raise web.HTTPConflict(text='Training nicht gestartet')
-        if int(d.get('version',-1))!=r['state_version']:raise web.HTTPConflict(text='Spielstand verändert – bitte neu laden')
+        try:version=scoring_integer(d.get('version',-1),'Spielstandversion')
+        except (ValueError,TypeError,OverflowError) as exc:raise web.HTTPBadRequest(text=str(exc))
+        if version!=r['state_version']:raise web.HTTPConflict(text='Spielstand verändert – bitte neu laden')
         g=unpack(r)
-        try:g.submit(g.current,int(d['points']),darts=int(d.get('darts',3)),checkout=bool(d.get('checkout',False)),
-                     bullfinish=bool(d.get('bullfinish',False)),checkout_attempts=int(d.get('checkout_attempts',0)))
-        except (KeyError,ValueError) as exc:raise web.HTTPBadRequest(text=str(exc))
+        try:g.submit(g.current,scoring_integer(d['points'],'Score'),
+                     darts=scoring_integer(d.get('darts',3),'Darts'),
+                     checkout=scoring_boolean(d.get('checkout',False),'Checkout'),
+                     bullfinish=scoring_boolean(d.get('bullfinish',False),'Bullfinish'),
+                     checkout_attempts=scoring_integer(d.get('checkout_attempts',0),'Doppelversuche'))
+        except (KeyError,ValueError,TypeError,OverflowError) as exc:raise web.HTTPBadRequest(text=str(exc))
         state=pack_game(g)
         await db.execute('''UPDATE stingrays_app.free_x01_matches SET state=$2::jsonb,state_version=state_version+1,
            status=$3,finished_at=CASE WHEN $4 THEN now() ELSE finished_at END WHERE id=$1''',
@@ -102,16 +108,19 @@ async def undo(req):
       async with db.transaction():
         r=await get_row(db,mid,True);access(a,r)
         if r['status']!='running':raise web.HTTPConflict(text='Nur laufende Trainings korrigieren')
-        if int(d.get('version',-1))!=r['state_version']:raise web.HTTPConflict(text='Spielstand verändert')
+        try:version=scoring_integer(d.get('version',-1),'Spielstandversion')
+        except (ValueError,TypeError,OverflowError) as exc:raise web.HTTPBadRequest(text=str(exc))
+        if version!=r['state_version']:raise web.HTTPConflict(text='Spielstand verändert')
         state=as_json(r['state'])
         if not state.get('visits'):raise web.HTTPConflict(text='Keine Aufnahme vorhanden')
         # Replay all visits except the last to restore legs, sets, starter, and darts accurately.
-        all_visits=state['visits'][:-1]
-        g=Match(Rules(**as_json(r['rules'])),(r['player1'],r['player2']))
-        g.current=g.first_throw=int(state.get('first_throw',0))
-        for v in all_visits:
-            g.submit(v['player'],v['score'],darts=v.get('darts',3),checkout=v.get('checkout',False),
-                     bullfinish=v.get('bullfinish',False),checkout_attempts=v.get('checkout_attempts',0))
+        original_starter=int(state['visits'][0]['player'])
+        all_visits=[Visit(**v) for v in state['visits'][:-1]]
+        try:
+            g=Match.replay(Rules(**{**as_json(r['rules']),**state.get('rules',{})}),
+                           tuple(state.get('names') or (r['player1'],r['player2'])),
+                           all_visits,original_starter)
+        except (ValueError,TypeError,KeyError) as exc:raise web.HTTPConflict(text=str(exc))
         new_state=pack_game(g)
         await db.execute('UPDATE stingrays_app.free_x01_matches SET state=$2::jsonb,state_version=state_version+1 WHERE id=$1',mid,json.dumps(new_state))
     return response({'state':new_state,'version':r['state_version']+1})

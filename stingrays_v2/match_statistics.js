@@ -39,6 +39,7 @@
   function summarize(history,names=['Spieler 1','Spieler 2'],legs=[0,0],sets=[0,0],rules={}){
     const visits=(history||[]).filter(v=>v&&[0,1].includes(number(v.player)));
     const own=[0,1].map(i=>visits.filter(v=>number(v.player)===i));
+    const totalLegs=own.map(items=>items.filter(v=>v.checkout&&!v.bust).length);
     const bands=['60+','80+','100+','140+','171+'];
     const counter=own.map(items=>Object.fromEntries(bands.map(x=>[x,items.filter(v=>band(v)===x).length])));
     const values=own.map(items=>{
@@ -63,7 +64,7 @@
       ['FIRST 15',...own.map(x=>firstDarts(x,15))],
       ['FIRST 18',...own.map(x=>firstDarts(x,18))],
       ['Aufnahmen',...own.map(x=>x.length)],
-      ['Gewonnene Legs',...legs],
+      ['Gewonnene Legs',...totalLegs],
       ...(rules.mode==='sets'?[['Gewonnene Sets',...sets]]:[])
     ];
     const bestRows=[
@@ -81,7 +82,7 @@
         averages:per.map(avg),checkouts:finish.map(v=>v?number(v.score):'–'),
         winner:finish[0]?0:finish[1]?1:null};
     });
-    return {names,legs,sets,rules,statisticalRows,bestRows,scoreboard,counter,values};
+    return {names,legs,totalLegs,sets,rules,statisticalRows,bestRows,scoreboard,counter,values};
   }
   return {summarize,band,group};
 });
