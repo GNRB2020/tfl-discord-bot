@@ -592,7 +592,7 @@ async def start():
     app.router.add_post("/api/update/tfnl-overall-ranking", update_tfnl_overall_ranking)
     app.router.add_post("/api/update/tfnl-results", update_tfnl_results)
 
-    register_dartmarathon(app)
+    
     register_dart_render_preview(app)
     register_stingrays_v2(app)
 
