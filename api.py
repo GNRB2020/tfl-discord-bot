@@ -2,7 +2,6 @@
 import os
 import asyncio
 from aiohttp import web
-from dartmarathon import register_dartmarathon
 import json
 from dart_render_preview import register_dart_render_preview
 from stingrays_v2 import register_stingrays_v2
