@@ -32,6 +32,7 @@ import coop
 import term_offers
 import coop_term_offers
 import coop_competition
+import penalties
 
 from plan import PlanMenuView
 from asyncplan import open_async_request_from_player
@@ -840,114 +841,14 @@ def _format_simple_table(table: list[dict], name_key: str = "name") -> str:
 
 
 
-def _load_division_table_for_dashboard(rows: list[list[str]], player_name: str) -> list[dict]:
-    """Baut die Divisionstabelle ausschließlich aus bereits geladenen Sheet-Daten."""
-    players = []
-    seen = set()
+def _load_division_table_for_dashboard(rows: list[list[str]], player_name: str, deductions=None) -> list[dict]:
+    """Dieselbe Wertung wie Discord-Tabellen und Website-Export."""
+    return [dict(name=p['name'], rank=rank, played=p['sp'], wins=p['s'], draws=p['u'],
+                 losses=p['n'], score_for=p['won'], score_against=p['lost'],
+                 diff=p['won']-p['lost'], points=p['pts'], gross_points=p['gross_points'],
+                 penalty_points=p['penalty_points'], is_self=normalize_name(p['name']) == normalize_name(player_name))
+            for rank, p in enumerate(penalties.standings(rows, deductions), 1)]
 
-    # Die Roster-/Spielernamen stehen in Spalte L. Nicht auf feste Zeilenzahlen
-    # verlassen: so funktioniert es auch bei leicht verschobenen Tabellen.
-    for row in rows:
-        raw = row[11].strip() if len(row) > 11 else ""
-        if not raw:
-            continue
-        key = normalize_name(raw)
-        if not key or key in seen or key in {"racer", "spieler", "teilnehmer"}:
-            continue
-        seen.add(key)
-        players.append(raw)
-
-    stats = {
-        normalize_name(name): {
-            "name": name,
-            "wins": 0,
-            "draws": 0,
-            "losses": 0,
-            "played": 0,
-            "score_for": 0,
-            "score_against": 0,
-            "diff": 0,
-        }
-        for name in players
-    }
-
-    for row in rows[1:]:
-        home = row[3].strip() if len(row) > 3 else ""
-        result = row[4].strip() if len(row) > 4 else ""
-        away = row[5].strip() if len(row) > 5 else ""
-
-        if not home or not away or _is_open_result_value(result):
-            continue
-
-        parsed = _parse_match_score(result)
-        if parsed is None:
-            continue
-
-        home_score, away_score = parsed
-        home_key = normalize_name(home)
-        away_key = normalize_name(away)
-
-        if home_key not in stats:
-            stats[home_key] = {
-                "name": home,
-                "wins": 0,
-                "draws": 0,
-                "losses": 0,
-                "played": 0,
-                "score_for": 0,
-                "score_against": 0,
-                "diff": 0,
-            }
-        if away_key not in stats:
-            stats[away_key] = {
-                "name": away,
-                "wins": 0,
-                "draws": 0,
-                "losses": 0,
-                "played": 0,
-                "score_for": 0,
-                "score_against": 0,
-                "diff": 0,
-            }
-
-        stats[home_key]["played"] += 1
-        stats[away_key]["played"] += 1
-        stats[home_key]["score_for"] += home_score
-        stats[home_key]["score_against"] += away_score
-        stats[away_key]["score_for"] += away_score
-        stats[away_key]["score_against"] += home_score
-
-        if home_score > away_score:
-            stats[home_key]["wins"] += 1
-            stats[away_key]["losses"] += 1
-        elif away_score > home_score:
-            stats[away_key]["wins"] += 1
-            stats[home_key]["losses"] += 1
-        else:
-            stats[home_key]["draws"] += 1
-            stats[away_key]["draws"] += 1
-
-    for item in stats.values():
-        item["diff"] = item["score_for"] - item["score_against"]
-        item["points"] = (item["wins"] * 2) + item["draws"]
-
-    ranked = sorted(
-        stats.values(),
-        key=lambda item: (
-            -item["points"],
-            -item["diff"],
-            -item["score_for"],
-            -item["wins"],
-            normalize_name(item["name"]),
-        ),
-    )
-
-    target = normalize_name(player_name)
-    for index, item in enumerate(ranked, start=1):
-        item["rank"] = index
-        item["is_self"] = normalize_name(item["name"]) == target
-
-    return ranked
 
 def load_player_dashboard_data(
     name_candidates: list[str],
@@ -994,7 +895,7 @@ def load_player_dashboard_data(
             ):
                 upcoming.append({"datetime": parsed_date, "date_text": date_text, "mode": mode, "home": home, "away": away, "opponent": away if home_match else home, "row": row_index, "link": _safe_row_cell(row, 6)})
     upcoming.sort(key=lambda item: item["datetime"])
-    table = _load_division_table_for_dashboard(rows, player_name)
+    table = _load_division_table_for_dashboard(rows, player_name, penalties.totals(penalties.load_entries(fresh=force_refresh), div_number))
     today = [item for item in upcoming if item["datetime"].astimezone(BERLIN_TZ).date() == now.date()]
     achievements = _load_awarded_achievements_for_player(player_name)
     return {"found": True, "player_name": player_name, "division": int(div_number), "mode_1": mode_1, "mode_2": mode_2, "played": played, "open": open_games, "scheduled_open": scheduled_open, "total": total, "next_matches": upcoming[:25], "today_matches": today, "division_table": table, "achievements": achievements}
@@ -1189,12 +1090,12 @@ def build_player_dashboard_embed(data: dict, note: str | None = None) -> discord
             header = (
                 f"{'Pl':>2}  "
                 f"{'Spieler':<{name_width}}  "
-                f"{'Sp':>2}  {'S':>2}  {'U':>2}  {'N':>2}  {'Pkt':>3}"
+                f"{'Sp':>2}  {'S':>2}  {'U':>2}  {'N':>2}  {'Abz':>3} {'Pkt':>3}"
             )
             separator = (
                 f"{'--':>2}  "
                 f"{'-' * name_width}  "
-                f"{'--':>2}  {'--':>2}  {'--':>2}  {'--':>2}  {'---':>3}"
+                f"{'--':>2}  {'--':>2}  {'--':>2}  {'--':>2}  {'---':>3} {'---':>3}"
             )
 
             lines = [header, separator]
@@ -1213,7 +1114,7 @@ def build_player_dashboard_embed(data: dict, note: str | None = None) -> discord
                     f"{item['wins']:>2}  "
                     f"{item['draws']:>2}  "
                     f"{item['losses']:>2}  "
-                    f"{item['points']:>3}"
+                    f"{-item.get('penalty_points', 0):>3} {item['points']:>3}"
                 )
 
             table_text = "```ansi\n" + "\n".join(lines) + "\n```"
@@ -2914,11 +2815,11 @@ def _dashboard_table_markdown(data: dict) -> str:
     display_width = raw_name_width + 2  # Marker + Leerzeichen
     header = (
         f"{'Pl':>2}  {'Spieler':<{display_width}}  "
-        f"{'Sp':>2}  {'S':>2}  {'U':>2}  {'N':>2}  {'Pkt':>3}"
+        f"{'Sp':>2}  {'S':>2}  {'U':>2}  {'N':>2}  {'Abz':>3} {'Pkt':>3}"
     )
     separator = (
         f"{'--':>2}  {'-' * display_width}  "
-        f"{'--':>2}  {'--':>2}  {'--':>2}  {'--':>2}  {'---':>3}"
+        f"{'--':>2}  {'--':>2}  {'--':>2}  {'--':>2}  {'---':>3} {'---':>3}"
     )
     lines = [header, separator]
 
@@ -2935,7 +2836,7 @@ def _dashboard_table_markdown(data: dict) -> str:
             f"{item['wins']:>2}  "
             f"{item['draws']:>2}  "
             f"{item['losses']:>2}  "
-            f"{item['points']:>3}"
+            f"{-item.get('penalty_points', 0):>3} {item['points']:>3}"
         )
 
     return "```ansi\n" + "\n".join(lines) + "\n```"
@@ -6143,7 +6044,180 @@ class AdminCoopSpielplanView(AdminOnlyView):
         )
 
 
+class PenaltyDivisionView(AdminOnlyView):
+    def __init__(self, *, owner_id: int):
+        super().__init__(owner_id=owner_id)
+        select = discord.ui.Select(placeholder='Division auswählen', options=[
+            discord.SelectOption(label=f'Division {i}', value=str(i)) for i in range(1, 7)])
+
+        async def chosen(interaction):
+            div = int(select.values[0])
+            await interaction.response.defer()
+            try:
+                names, entries = await asyncio.gather(
+                    asyncio.to_thread(penalties.load_roster, div),
+                    asyncio.to_thread(penalties.load_entries, fresh=True))
+                entries = [e for e in entries if e['division'] == div]
+                await interaction.edit_original_response(
+                    content=None, embed=menu_embed(f'Minuspunkte – Division {div}', 'Spieler für einen neuen Abzug wählen oder bestehende Abzüge zurücknehmen.'),
+                    view=PenaltyPlayerView(owner_id=self.owner_id, division=div, names=names, entries=entries))
+            except Exception as exc:
+                await interaction.followup.send(f'Minuspunkte konnten nicht geladen werden: {exc}', ephemeral=True)
+        select.callback = chosen
+        self.add_item(select)
+
+    @discord.ui.button(label='Zurück', style=discord.ButtonStyle.secondary, row=1)
+    async def back(self, interaction, button):
+        await interaction.response.edit_message(content=None, embed=menu_embed('Administration', 'Wähle eine Adminfunktion.'), view=AdminMenuView(owner_id=self.owner_id))
+
+
+class PenaltyPlayerView(AdminOnlyView):
+    def __init__(self, *, owner_id, division, names, entries, page=0):
+        super().__init__(owner_id=owner_id)
+        self.division, self.names, self.entries, self.page = division, names, entries, page
+        self.season_label = penalties.season()
+        totals = penalties.totals(entries, division)
+        # Include former players with active deductions for reversals, but never new deductions.
+        targets = {penalties.name_key(n): n for n in names}
+        for entry in entries:
+            targets.setdefault(penalties.name_key(entry['player']), entry['player'])
+        choices = sorted(targets.values(), key=str.casefold)
+        if choices:
+            select = discord.ui.Select(placeholder='Spieler auswählen', row=0, options=[
+                discord.SelectOption(label=n[:100], value=str(i), description=f'Aktiver Abzug: {totals.get(penalties.name_key(n), 0)} Punkte')
+                for i, n in enumerate(choices) if page*25 <= i < (page+1)*25])
+            async def chosen(interaction):
+                name = choices[int(select.values[0])]
+                active = [e for e in entries if penalties.name_key(e['player']) == penalties.name_key(name)]
+                can_add = any(penalties.name_key(n) == penalties.name_key(name) for n in names)
+                await interaction.response.edit_message(content=None, embed=penalty_player_embed(division, name, active),
+                    view=PenaltyActionsView(owner_id=owner_id, division=division, name=name, entries=active, can_add=can_add, season_label=self.season_label))
+            select.callback = chosen
+            self.add_item(select)
+        for offset, label in [(-1, 'Vorherige Seite'), (1, 'Nächste Seite')]:
+            if 0 <= page+offset and (page+offset)*25 < len(choices):
+                button = discord.ui.Button(label=label, row=1)
+                async def navigate(interaction, target=page+offset):
+                    await interaction.response.edit_message(view=PenaltyPlayerView(owner_id=owner_id, division=division, names=names, entries=entries, page=target))
+                button.callback = navigate
+                self.add_item(button)
+        back = discord.ui.Button(label='Division wechseln', row=2)
+        async def go_back(interaction):
+            await interaction.response.edit_message(content=None, embed=menu_embed('Minuspunkte', 'Wähle eine Division.'), view=PenaltyDivisionView(owner_id=owner_id))
+        back.callback = go_back
+        self.add_item(back)
+
+
+def penalty_player_embed(division, name, entries):
+    total = sum(e['points'] for e in entries)
+    desc = f'Aktiver Punktabzug: **{total}** Punkte\nAktive Vorgänge: **{len(entries)}**'
+    for e in entries[-5:]:
+        desc += f"\n• −{e['points']} | {discord.utils.escape_markdown(e['reason'][:120])} | {e['date'][:10]}"
+    return menu_embed(f'Minuspunkte – Division {division} – {name}', desc)
+
+
+class PenaltyActionsView(AdminOnlyView):
+    def __init__(self, *, owner_id, division, name, entries, can_add, season_label, page=0):
+        super().__init__(owner_id=owner_id)
+        if can_add:
+            add = discord.ui.Button(label='Minuspunkte vergeben', style=discord.ButtonStyle.danger, row=0)
+            async def add_action(interaction):
+                await interaction.response.send_modal(PenaltyChangeModal(owner_id=owner_id, division=division, name=name, season_label=season_label))
+            add.callback = add_action
+            self.add_item(add)
+        if entries:
+            items = list(reversed(entries))
+            select = discord.ui.Select(placeholder='Punktabzug zur Rücknahme auswählen', row=1, options=[
+                discord.SelectOption(label=f"−{e['points']} | {e['date'][:10]} | {e['reason']}"[:100], value=e['id'], description=f"ID: {e['id'][:12]}") for e in items[page*25:(page+1)*25]])
+            async def reverse(interaction):
+                entry = next(e for e in entries if e['id'] == select.values[0])
+                await interaction.response.send_modal(PenaltyChangeModal(owner_id=owner_id, division=division, name=name, season_label=season_label, entry=entry))
+            select.callback = reverse
+            self.add_item(select)
+            for offset, label in [(-1, 'Vorherige Seite'), (1, 'Nächste Seite')]:
+                if 0 <= page+offset and (page+offset)*25 < len(items):
+                    button = discord.ui.Button(label=label, row=2)
+                    async def navigate(interaction, target=page+offset):
+                        await interaction.response.edit_message(view=PenaltyActionsView(owner_id=owner_id, division=division, name=name, entries=entries, can_add=can_add, season_label=season_label, page=target))
+                    button.callback = navigate
+                    self.add_item(button)
+        back = discord.ui.Button(label='Zurück zur Auswahl', row=3)
+        async def go_back(interaction):
+            await interaction.response.edit_message(content=None, embed=menu_embed('Minuspunkte', 'Wähle eine Division.'), view=PenaltyDivisionView(owner_id=owner_id))
+        back.callback = go_back
+        self.add_item(back)
+
+
+class PenaltyChangeModal(discord.ui.Modal):
+    def __init__(self, *, owner_id, division, name, season_label, entry=None):
+        super().__init__(title='Punktabzug zurücknehmen' if entry else 'Minuspunkte vergeben', timeout=300)
+        self.owner_id, self.division, self.name = owner_id, division, name
+        self.season_label, self.entry = season_label, entry
+        self.amount = discord.ui.TextInput(label='Anzahl Minuspunkte (1–999)', min_length=1, max_length=3, required=True)
+        if not entry:
+            self.add_item(self.amount)
+        self.reason = discord.ui.TextInput(label='Begründung', style=discord.TextStyle.paragraph, min_length=1, max_length=400, required=True)
+        self.add_item(self.reason)
+
+    async def on_submit(self, interaction):
+        if interaction.user.id != self.owner_id or not has_admin_role(interaction.user):
+            await interaction.response.send_message('Nur berechtigte TFL-Admins dürfen Minuspunkte verwalten.', ephemeral=True)
+            return
+        raw = str(self.amount.value).strip() if not self.entry else str(self.entry['points'])
+        reason = str(self.reason.value).strip()
+        if not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 999 or not reason:
+            await interaction.response.send_message('Ungültige Eingabe. Bitte 1–999 Minuspunkte und eine Begründung angeben.', ephemeral=True)
+            return
+        data = dict(division=self.division, player=self.name, amount=int(raw), reason=reason,
+                    event_id=str(uuid.uuid4()), reverse_id=self.entry['id'] if self.entry else None,
+                    season_label=self.season_label)
+        action = 'Rücknahme' if self.entry else 'Punktabzug'
+        sign = '+' if self.entry else '−'
+        await interaction.response.send_message(embed=menu_embed(f'{action} bestätigen',
+            f"{discord.utils.escape_markdown(self.name)} | Division {self.division} | {self.season_label}\n**{sign}{raw} Punkte**\nBegründung: {discord.utils.escape_markdown(reason)}"),
+            view=PenaltyConfirmView(owner_id=self.owner_id, data=data), ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+class PenaltyConfirmView(AdminOnlyView):
+    def __init__(self, *, owner_id, data):
+        super().__init__(owner_id=owner_id)
+        self.data = data
+        self.busy = False
+
+    @discord.ui.button(label='Verbindlich bestätigen', style=discord.ButtonStyle.danger)
+    async def confirm(self, interaction, button):
+        if self.busy:
+            await interaction.response.send_message('Vorgang wird bereits verarbeitet.', ephemeral=True)
+            return
+        self.busy = True
+        await interaction.response.defer()
+        try:
+            await asyncio.to_thread(penalties.change, **self.data, admin_id=interaction.user.id, admin_name=str(interaction.user))
+        except Exception as exc:
+            await interaction.edit_original_response(content=None, embed=menu_embed('Vorgang nicht bestätigt', str(exc)[:1800]), view=PenaltyDivisionView(owner_id=self.owner_id))
+            self.stop()
+            return
+        action = 'zurückgenommen' if self.data['reverse_id'] else 'vergeben'
+        await interaction.edit_original_response(content=None, embed=menu_embed('Minuspunkte gespeichert',
+            f"{self.data['amount']} Minuspunkte für {discord.utils.escape_markdown(self.data['player'])} {action}.\nDashboard beim nächsten Öffnen aktuell; öffentliche Tabellen und Website beim nächsten Tabellenlauf (ca. 15 Minuten)."),
+            view=PenaltyDivisionView(owner_id=self.owner_id))
+        self.stop()
+
+    @discord.ui.button(label='Abbrechen', style=discord.ButtonStyle.secondary)
+    async def cancel(self, interaction, button):
+        if self.busy:
+            await interaction.response.send_message('Vorgang wird bereits verarbeitet.', ephemeral=True)
+            return
+        self.busy = True
+        await interaction.response.edit_message(content=None, embed=menu_embed('Abgebrochen', 'Es wurden keine Minuspunkte geändert.'), view=PenaltyDivisionView(owner_id=self.owner_id))
+        self.stop()
+
+
 class AdminMenuView(AdminOnlyView):
+    @discord.ui.button(label="Minuspunkte verwalten", style=discord.ButtonStyle.danger, row=4)
+    async def penalties_button(self, interaction, button):
+        await interaction.response.edit_message(content=None, embed=menu_embed('Minuspunkte verwalten', 'Wähle eine Division.'), view=PenaltyDivisionView(owner_id=interaction.user.id))
+
     @discord.ui.button(
         label="Anmeldung zurücksetzen",
         style=discord.ButtonStyle.secondary,

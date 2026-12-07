@@ -6,6 +6,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 import discord
 from sheet_guard import get_all_values_cached
+import penalties
 
 LOG = logging.getLogger(__name__)
 CHANNEL_ID = 1562124923441254450
@@ -15,44 +16,19 @@ COOP_GROUPS = ('Coop_A', 'Coop_B')
 COOP_MARKER = 'TFL-TABELLE-COOP-'
 
 
-def calculate(rows):
-    players = {}
-    for row in rows[1:]:
-        home = row[3].strip() if len(row) > 3 else ''
-        result = row[4].strip() if len(row) > 4 else ''
-        away = row[5].strip() if len(row) > 5 else ''
-        if not home or not away or home.casefold() == away.casefold():
-            continue
-        for name in (home, away):
-            k = name.casefold()
-            if k not in players:
-                players[k] = dict(name=name, sp=0, s=0, u=0, n=0, won=0, lost=0, pts=0)
-        match = re.fullmatch(r'\s*([012])\s*[:\-]\s*([012])\s*', result)
-        if not match:
-            continue
-        a, b = map(int, match.groups())
-        if a + b != 2:
-            continue
-        p, q = players[home.casefold()], players[away.casefold()]
-        for record, scored, conceded in ((p, a, b), (q, b, a)):
-            record['sp'] += 1
-            record['won'] += scored
-            record['lost'] += conceded
-            record['pts'] += scored
-            if scored > conceded: record['s'] += 1
-            elif scored == conceded: record['u'] += 1
-            else: record['n'] += 1
-    return sorted(players.values(), key=lambda p: (-p['pts'], -(p['won']-p['lost']), -p['won'], p['name'].casefold()))
+def calculate(rows, deductions=None):
+    return penalties.standings(rows, deductions)
 
 
-def render(division, rows):
-    standings = calculate(rows)
-    header = 'Pl  Spieler               Sp S U N  Diff Pkt'
+def render(division, rows, deductions=None):
+    standings = calculate(rows, deductions)
+    header = 'Pl  Spieler               Sp S U N  Diff Abz Pkt'
     lines = [header, '-' * len(header)]
     for idx, p in enumerate(standings, 1):
         name = p['name'][:20]
         diff = p['won'] - p['lost']
-        lines.append(f"{idx:>2}  {name:<20} {p['sp']:>2} {p['s']:>1} {p['u']:>1} {p['n']:>1} {diff:>+5} {p['pts']:>3}")
+        abzug = -p['penalty_points']
+        lines.append(f"{idx:>2}  {name:<20} {p['sp']:>2} {p['s']:>1} {p['u']:>1} {p['n']:>1} {diff:>+5} {abzug:>3} {p['pts']:>3}")
     if not standings:
         lines.append('Keine Spieler gefunden.')
     now = datetime.now(ZoneInfo('Europe/Berlin')).strftime('%d.%m.%Y %H:%M')
@@ -331,11 +307,19 @@ async def refresh(client, workbook):
         existing_tables = None  # never risk creating duplicates after an API error
     writes = 0
     unchanged = 0
+    try:
+        penalty_entries = await asyncio.to_thread(penalties.load_entries, workbook)
+    except Exception:
+        LOG.exception('Minuspunkte nicht lesbar; bisherige Divisionstabellen bleiben unverändert')
+        penalty_entries = None
     for div in range(1, 7):
+        if penalty_entries is None:
+            break
         try:
+            deductions = penalties.totals(penalty_entries, div)
             rows = await asyncio.to_thread(get_all_values_cached, lambda d=div: workbook.worksheet(f'{d}.DIV'), sheet_name=f'{div}.DIV', ttl_seconds=840)
-            tables_for_web[f'division-{div}'] = {'title': f'Division {div}', 'items': calculate(rows), 'updated_at': now_web}
-            embed = render(div, rows)
+            tables_for_web[f'division-{div}'] = {'title': f'Division {div}', 'items': calculate(rows, deductions), 'updated_at': now_web}
+            embed = render(div, rows, deductions)
             if existing_tables is not None:
                 if await _publish_table_if_changed(channel, existing_tables, f'division-{div}', embed):
                     writes += 1
