@@ -1378,28 +1378,32 @@ async function openCompetition(id){
     await fill();
   }
   async function showRecords(box){
-    box.append(el('p','Alle Teilnehmer dieses Wettbewerbs. Nur abgeschlossene Spiele zählen; Averages nur aus aufgezeichneten Aufnahmen.','helper'));
     const data=await api('/competitions/'+id+'/statistics');
-    if(!data.players?.length){box.append(el('p','Noch keine Turnierdaten vorhanden.','empty'));return}
-    const ranked=[...data.players].sort((a,b)=>(b.average??-1)-(a.average??-1));
+    const ranked=(data.players||[]).filter(r=>r.games>0).sort((a,b)=>(b.average??-1)-(a.average??-1)||a.name.localeCompare(b.name,'de'));
+    if(!ranked.length){box.append(el('p','Noch keine abgeschlossenen Spiele vorhanden.','empty'));return}
     const fmt=x=>x===null||x===undefined?'–':Number(x).toLocaleString('de-DE',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const player=r=>({player_id:r.player_id,name:r.name});
     const tabs=el('div',undefined,'competition-tabs');const output=el('div');box.append(tabs,output);
     const views=[['stats','Statistiken'],['best','Bestleistungen']];
     function draw(view){clear(output);for(const b of tabs.children)b.classList.toggle('selected',b.dataset.tab===view);
-      if(view==='stats')output.append(renderTable(['Spieler','Sp.','S','U','N','Legs','Ø Average','First 9'],ranked.map(r=>[
-         {player_id:r.player_id,name:r.name},r.games,r.wins,r.draws,r.losses,r.legs_for+':'+r.legs_against,fmt(r.average),fmt(r.first9)
-      ])));
-      else {
-        output.append(el('h3','Scoring & Specials'));
-        output.append(el('p','Jede Aufnahme zählt genau in eine der fünf Kategorien. 180er werden zusätzlich als Bestleistung ausgewiesen.','helper'));
-        output.append(renderTable(['Spieler','60–79','80–99','100–139','140–170','171–180','180er','BF gesamt'],ranked.map(r=>[
-          {player_id:r.player_id,name:r.name},r['60plus'],r['80plus'],r['100plus'],r['140plus'],r['171plus'],r['180'],r.bullfinishes
+      if(view==='stats'){
+        output.append(el('h3','Scoring & Averages'));
+        output.append(renderTable(['Spieler','Ø Average','Ø First 9','60–79','80–99','100–139','140–170','171–180'],ranked.map(r=>[
+          player(r),fmt(r.average),fmt(r.first9),...['60plus','80plus','100plus','140plus','171plus'].map(k=>r.scored_games?r[k]:'–')
         ])));
-        output.append(el('h3','Bestleistungen im Detail'));
-        output.append(el('p','Alle Leistungen aus abgeschlossenen Scorer-Spielen. Identische Werte werden zusammengezählt (z. B. 2×141 oder 3×18).','helper'));
-        output.append(renderTable(['Spieler','Highfinishes (100+)','Lowdarts (9–18)','Bullfinishes','Highscores (171+)'],ranked.map(r=>[
-          {player_id:r.player_id,name:r.name},multiplicities(r.highfinish_details),multiplicities(r.lowdart_details,true),multiplicities(r.bullfinish_details),multiplicities(r.highscores)
+        output.append(el('p','Jede gültige Aufnahme wird nur einer Punktekategorie zugeordnet. Averages und Scoring nur aus aufgezeichneten Aufnahmen.','helper'));
+        output.append(el('h3','Spielbilanz'));
+        output.append(renderTable(['Spieler','Sp.','S','U','N','Legs'],ranked.map(r=>[
+          player(r),r.games,r.wins,r.draws,r.losses,r.legs_for+':'+r.legs_against
         ])));
+      }else{
+        const specials=ranked.map(r=>({r,counts:specialScoreCounts(r.highscores)})).filter(({r,counts})=>
+          r.highfinish_details?.length||r.bullfinish_details?.length||r.lowdart_details?.length||counts.some(Boolean));
+        if(!specials.length){output.append(el('p','Noch keine Bestleistungen in abgeschlossenen Scorer-Spielen.','empty'));return}
+        output.append(renderTable(['Spieler','HF (100+)','BF','LD (9–18)','171','174','177','180'],specials.map(({r,counts})=>[
+          player(r),multiplicities(r.highfinish_details),multiplicities(r.bullfinish_details),multiplicities(r.lowdart_details,true),...counts
+        ])));
+        output.append(el('p','HF = Highfinishes ab 100 · BF = Bullfinishes · LD = Lowdarts (9–18 Darts). Identische Finishes und Lowdarts werden zusammengefasst; 171, 174, 177 und 180 zeigen die jeweilige Anzahl.','helper'));
       }
     }
     for(const [key,title] of views){const b=action(title,()=>draw(key));b.dataset.tab=key;tabs.append(b)}
@@ -1831,6 +1835,8 @@ $('throwForm').onsubmit=async e=>{e.preventDefault();const d=formData(e.target);
 $('backToCompetition').onclick=()=>selected?openCompetition(selected.competition.id):show('dashboard');
 const statsLabels={tournament_wins:'Turniersiege',tournament_seconds:'2. Plätze',tournament_thirds:'3. Plätze',matches:'Spiele',wins:'Siege',draws:'Unentschieden',losses:'Niederlagen',legs_for:'Gewonnene Legs',legs_against:'Verlorene Legs',scored_visits:'Aufnahmen',average:'Ø Average',first9:'Ø First 9',lowdarts:'Lowdarts (9–18)',highfinishes:'Highfinishes (100+)',bullfinishes:'Bullfinishes',highscores:'Highscores (171+)',training_sau_sessions:'Gegen die Sau',training_bobs_sessions:'Bobs 27',training_tug_sessions:'Tauziehen',training_football_sessions:'Fußball',training_minigolf_sessions:'Minigolf',training_tictactoe_sessions:'Tic Tac Toe',training_connect4_sessions:'Vier gewinnt',training_bobs_best:'Bobs 27 – Bestwert',training_sau_marks:'Sau-Striche',training_sau_success:'Sau – Checkouts','180':'180er','60plus':'60–79','80plus':'80–99','100plus':'100–139','140plus':'140–170','171plus':'171–180','95plus':'95–99 (Detail)','133plus':'133–139 (Detail)','exact133':'133 exakt',missing_throw_stats_matches:'Spiele ohne Wurfdaten'};
 function multiplicities(values,ascending=false){const counts=new Map();for(const x of values||[])counts.set(String(x),(counts.get(String(x))||0)+1);return [...counts.entries()].sort((a,b)=>ascending?Number(a[0])-Number(b[0]):Number(b[0])-Number(a[0])).map(([value,n])=>n+'×'+value).join(' · ')||'–'}
+// Exact highscore counts (not an aggregated 171+ count).
+function specialScoreCounts(values){return [171,174,177,180].map(score=>(values||[]).filter(v=>Number(v)===score).length)}
 function statValue(k,v){if(Array.isArray(v))return multiplicities(v);if(v===null||v===undefined)return '–';if(typeof v==='number')return String(v).replace('.',',');return String(v)}
 let statProfileId=null,statProfileBand='AF',statProfilePage=0,statDetailTab='balance';
 const statScopes=[['overall','Gesamt'],['training_tournament','Training'],['league','League'],['cup','Cup'],['ladder','Ladder'],['vm','Vereinsmeisterschaft']];
@@ -1873,10 +1879,11 @@ function statisticsPanels(host,stats,h2h,scope){
  function cards(p,keys){const grid=el('div',undefined,'stat-cards');for(const k of keys){if(!show(k))continue;const card=el('article',undefined,'stat-card');card.append(el('span',statsLabels[k]||k),el('strong',pretty(k)));grid.append(card)}p.append(grid)}
  cards(panel('Spielbilanz','balance'),['matches','wins','draws','losses','legs_for','legs_against']);
  cards(panel('Durchschnitt & Aufnahmen','average'),['average','first9','scored_visits','missing_throw_stats_matches']);
- cards(panel('Scoring & Specials','scoring'),['60plus','80plus','100plus','140plus','171plus','180','bullfinishes']);
- const best=panel('Bestleistungen im Detail','best');
- for(const [label,k] of [['Highfinishes','highfinish_details'],['Lowdarts','lowdart_details'],['Bullfinishes','bullfinish_details'],['Highscores','highscores']]){
-  if(!show(k))continue;const row=el('div',undefined,'stat-detail-row');row.append(el('b',label),el('span',multiplicities(stats[k])));best.append(row)}
+ cards(panel('Scoring','scoring'),['60plus','80plus','100plus','140plus','171plus']);
+ const best=panel('Bestleistungen','best');
+ for(const [label,k,ascending] of [['HF (100+)','highfinish_details',false],['BF','bullfinish_details',false],['LD (9–18)','lowdart_details',true]]){
+  if(!show(k))continue;const row=el('div',undefined,'stat-detail-row');row.append(el('b',label),el('span',multiplicities(stats[k],ascending)));best.append(row)}
+ if(show('highscores')){const exact=specialScoreCounts(stats.highscores);best.append(renderTable(['171','174','177','180'],[exact]));}
  if(scope==='overall'||scope==='training_tournament')cards(panel('Training','training'),['training_sau_sessions','training_sau_success','training_sau_marks','training_bobs_sessions','training_bobs_best','training_tug_sessions','training_football_sessions','training_minigolf_sessions','training_tictactoe_sessions','training_connect4_sessions']);
  if(stats.podiums)cards(panel('Turniererfolge','podiums'),['tournament_wins','tournament_seconds','tournament_thirds']);
  const h=panel('Head to Head','h2h');

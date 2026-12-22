@@ -58,8 +58,8 @@
     });
     const statisticalRows=[
       ['AVERAGE',...own.map(avg)],
-      ...bands.map(x=>[x,counter[0][x],counter[1][x]]),
       ['FIRST 9',...own.map(x=>firstDarts(x,9))],
+      ...bands.map(x=>[x,counter[0][x],counter[1][x]]),
       ['FIRST 12',...own.map(x=>firstDarts(x,12))],
       ['FIRST 15',...own.map(x=>firstDarts(x,15))],
       ['FIRST 18',...own.map(x=>firstDarts(x,18))],
@@ -69,10 +69,9 @@
     ];
     const bestRows=[
       ['Highfinishes (100+)',...values.map(x=>group(x.highfinish))],
-      ['Lowdarts (9–18)',...values.map(x=>group(x.lowdarts,true))],
       ['Bullfinishes',...values.map(x=>group(x.bullfinishes))],
-      ['Highscores (171+)',...values.map(x=>group(x.highscores))],
-      ['180er',...own.map(x=>x.filter(v=>!v.bust&&number(v.score)===180).length)],
+      ['Lowdarts (9–18)',...values.map(x=>group(x.lowdarts,true))],
+      ...[171,174,177,180].map(score=>[String(score),...values.map(x=>x.highscores.filter(v=>v===score).length)]),
     ];
     const rounds=[...new Set(visits.map(v=>number(v.leg_index)))].sort((a,b)=>a-b);
     const scoreboard=rounds.map(idx=>{
