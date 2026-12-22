@@ -1,6 +1,6 @@
 /* Original Stingrays scorer UI, V2 Neon transport; no legacy-session dependency. */
 (()=>{'use strict';
- const qs=new URLSearchParams(location.search),mid=qs.get('match'),freeMode=qs.get('free')==='1';
+ const qs=new URLSearchParams(location.search),mid=qs.get('match'),freeMode=qs.get('free')==='1',reportOnly=qs.get('report')==='1';
  if(!mid){location.replace('/dart/v2/');return}
  let version=0,completed=false,meta={};
  const dartValues=[...new Set([0,25,50,...Array.from({length:20},(_,i)=>i+1),...Array.from({length:20},(_,i)=>2*(i+1)),...Array.from({length:20},(_,i)=>3*(i+1))])];
@@ -12,7 +12,7 @@
    return finishChoices(rest,doubleOut?[...Array.from({length:20},(_,i)=>2*(i+1)),50]:dartValues.filter(v=>v>0));
  }
  function bullChoices(rest){return finishChoices(rest,[50]);}
- const back=()=>{if(window.opener&&!window.opener.closed){window.close();return}location.assign(freeMode?'/dart/v2/':'/dart/v2/?competition='+encodeURIComponent(qs.get('competition')||''))};
+ const back=()=>{if(window.opener&&!window.opener.closed){window.close();return}const cid=qs.get('competition');location.assign(freeMode?'/dart/v2/?view=training':cid?'/dart/v2/?competition='+encodeURIComponent(cid):'/dart/v2/')};
  const base=(freeMode?'/dart/v2/api/free-x01/':'/dart/v2/api/matches/')+encodeURIComponent(mid);
  async function req(path='',data){const r=await fetch(base+path,{method:data===undefined?'GET':'POST',credentials:'same-origin',cache:'no-store',headers:{'Accept':'application/json','Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});const txt=await r.text();let obj={};try{obj=JSON.parse(txt)}catch{}if(!r.ok)throw Error(obj.error||txt||'HTTP '+r.status);return obj}
  function normalize(raw){
@@ -45,6 +45,27 @@
    document.getElementById('p'+i).querySelector('div').append(wrap)}
  const tabs=document.createElement('div');tabs.className='v2-match-tabs';tabs.innerHTML='<button type="button" id="v2ScoreTab">SCORER</button><button type="button" id="v2StatsTab">STATISTIKEN</button><button type="button" id="v2BestTab">BESTLEISTUNGEN</button>';
  const scorer=document.querySelector('#scorerView .scorer');scorer.prepend(tabs);
+ // A device-local preference, default: ask only in the close checkout range.
+ const attemptKey='stingrays-v2-double-attempts';
+ let askAttempts=true;try{askAttempts=localStorage.getItem(attemptKey)!=='off'}catch{}
+ const toggle=document.createElement('button');toggle.type='button';toggle.id='v2DoubleToggle';
+ function updateToggle(){toggle.textContent=askAttempts?'DOPPEL: AN':'DOPPEL: AUS';toggle.setAttribute('aria-pressed',String(askAttempts));toggle.title='Abfrage nach verfehlten Darts auf Doppel ab 50 Rest ein-/ausschalten'}
+ toggle.onclick=()=>{askAttempts=!askAttempts;try{localStorage.setItem(attemptKey,askAttempts?'on':'off')}catch{}updateToggle()};
+ updateToggle();tabs.append(toggle);
+ function bookVisit(points){
+   if(!S||S.kind!=='x01'||S.done||busy)return;
+   const rest=Number(S.remaining[S.current]);
+   if(!Number.isInteger(points)||points<0||points>180){err('Bitte gültigen Score zwischen 0 und 180 eingeben');return}
+   if(points===rest){err('Zum Beenden CHECK nutzen');return}
+   if(!window.StingrayMatchStats.shouldAskDoubleAttempts(rest,S.rules,S.can_checkout,askAttempts)){send(points);return}
+   modal('<h2>Darts auf Doppel</h2><p>Wie viele Versuche auf Doppel oder Bull? (0–3)</p><div class="actions" id="v2Attempts"></div><div class="actions"><button type="button" id="v2AttemptsCancel">ABBRECHEN</button></div>');
+   for(let n=0;n<=3;n++){const b=document.createElement('button');b.type='button';b.textContent=String(n);b.onclick=()=>{closeModal();send(points,{checkout_attempts:n})};$('v2Attempts').append(b)}
+   $('v2AttemptsCancel').onclick=closeModal;
+ }
+ $('book').onclick=()=>{if(/^\d+$/.test(entry))bookVisit(Number(entry));else err('Bitte Score eingeben oder NO SCORE wählen')};
+ for(const button of $('quick').querySelectorAll('button'))button.onclick=()=>bookVisit(Number(button.textContent));
+ const noScore=document.createElement('button');noScore.id='v2NoScore';noScore.type='button';noScore.textContent='NO SCORE';noScore.title='0 Punkte / 3 Darts buchen';noScore.onclick=()=>bookVisit(0);
+ document.querySelector('#scorerView .footer').prepend(noScore);
  document.getElementById('v2StatsTab').onclick=()=>showLiveStats('stats');
  document.getElementById('v2BestTab').onclick=()=>showLiveStats('best');
  document.getElementById('v2ScoreTab').onclick=()=>{closeModal()};
@@ -65,7 +86,7 @@
  }
  function statsReport(finished=false,initial='Statistiken'){
    const data=getStats(),wrap=document.createElement('div');wrap.className='v2-final-report';
-   const closeX=document.createElement('button');closeX.type='button';closeX.className='modal-close';closeX.textContent='×';closeX.setAttribute('aria-label','Fenster schließen');closeX.onclick=closeModal;wrap.append(closeX);
+   const closeX=document.createElement('button');closeX.type='button';closeX.className='modal-close';closeX.textContent='×';closeX.setAttribute('aria-label','Fenster schließen');closeX.onclick=reportOnly?back:closeModal;wrap.append(closeX);
    const heading=document.createElement('h2');heading.textContent=finished?'Match beendet · '+data.names.join(' – '):'Matchstatistik · '+data.names.join(' – ');wrap.append(heading);
    if(finished&&S?.advancement&&S.advancement.status!=='ok'){
      const warning=document.createElement('p');warning.className='v2-advancement-warning';
@@ -77,10 +98,10 @@
    const buttons=new Map();
    function render(name){
      body.replaceChildren();for(const [k,v] of buttons)v.classList.toggle('active',name===k);
-     if(name==='Statistiken')body.append(statsGrid(data,data.statisticalRows));
-     else if(name==='Bestleistungen')body.append(statsGrid(data,data.bestRows));
+     if(name==='Statistiken'){if(!S?.history?.length)body.append(document.createTextNode('Für dieses Spiel wurden keine Wurfdaten gespeichert.'));else body.append(statsGrid(data,data.statisticalRows));}
+     else if(name==='Bestleistungen'){if(!S?.history?.length)body.append(document.createTextNode('Keine gespeicherten Wurfdaten für Bestleistungen.'));else body.append(statsGrid(data,data.bestRows));}
      else if(name==='Spielinfo'){
-       const info=[['Gewonnene Legs',...data.totalLegs],...(S?.rules?.mode==='sets'?[['Sets',...(S?.sets||[0,0])]]:[]),
+       const info=[['Gewonnene Legs',...(S?.history?.length?data.totalLegs:S?.legs||[0,0])],...(S?.rules?.mode==='sets'?[['Sets',...(S?.sets||[0,0])]]:[]),
          ['Modus',...(S?.rules?.mode==='sets'?['Sets','Sets']:['Legs','Legs'])],
          ['Startpunkte',S?.rules?.start_score||501,S?.rules?.start_score||501],
          ['Status',finished?'Beendet':'Laufend',finished?'Beendet':'Laufend']];
@@ -95,15 +116,15 @@
    }
    for(const [key,label] of formats){const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=()=>render(key);tabs.append(button);buttons.set(key,button)}
    const footer=document.createElement('div');footer.className='v2-report-footer';
-   const close=document.createElement('button');close.type='button';close.textContent=finished?'ZUM WETTBEWERB':'ZUM SCORER';close.className='green';close.onclick=finished?back:closeModal;footer.append(close);
-   if(finished){const ret=document.createElement('button');ret.type='button';ret.textContent='SCHLIESSEN';ret.onclick=closeModal;footer.append(ret)}
+   const close=document.createElement('button');close.type='button';close.textContent=finished?(freeMode?'ZUM TRAINING':'ZUR ÜBERSICHT'):'ZUM SCORER';close.className='green';close.onclick=finished?back:closeModal;footer.append(close);
+   if(finished&&!reportOnly){const ret=document.createElement('button');ret.type='button';ret.textContent='SCHLIESSEN';ret.onclick=closeModal;footer.append(ret)}
    wrap.append(footer);document.getElementById('modalContent').replaceChildren(wrap);
    document.getElementById('modal').classList.remove('hide');render(initial);
  }
  function showLiveStats(mode){statsReport(false,mode==='best'?'Bestleistungen':'Statistiken')}
  function showBoard(){
   if(!S?.names)return;
-  const displayedLegs=S.done&&S.rules?.mode==='sets'?getStats().totalLegs:S.legs;
+  const displayedLegs=S.done&&S.rules?.mode==='sets'&&S.history?.length?getStats().totalLegs:S.legs;
   document.getElementById('v2LegScore').textContent=(displayedLegs?.[0]||0)+' : '+(displayedLegs?.[1]||0);
   document.getElementById('v2SetScore').textContent='SETS '+(S.sets?.[0]||0)+' : '+(S.sets?.[1]||0);document.getElementById('v2SetScore').hidden=S.rules?.mode!=='sets';
   document.getElementById('v2MatchFormat').textContent=S.rules?.mode==='sets'?'Best of '+S.rules.best_of_sets+' Sets':'Best of '+S.rules?.max_legs+' Legs';
@@ -163,27 +184,27 @@
  for(const id of ['homebtn','logout'])document.getElementById(id).onclick=back;
  const undo=document.createElement('button');undo.textContent='↶ LETZTE AUFNAHME ZURÜCK';undo.type='button';undo.style.cssText='background:#37495f;border:1px solid #c7a86a;color:white;font-weight:800';
  undo.onclick=async()=>{if(busy||!S?.can_undo||!confirm('Letzte Aufnahme zurücknehmen?'))return;busy=true;undo.disabled=true;try{S=await api('undo',{});entry='';closeModal();showMatch()}catch(e){err(e.message)}finally{busy=false;undo.disabled=!S?.can_undo}};
- document.querySelector('#scorerView .columns .box')?.append(undo);
+ undo.id='v2Undo';document.querySelector('#scorerView .columns .box:last-child')?.append(undo);
  // All started games, including free X01, must have an explicit exit action.
  const abandon=document.createElement('button');abandon.type='button';abandon.textContent='SPIEL ABBRECHEN';
  abandon.style.cssText='background:#5b302e;color:#ffe0b7;border:1px solid #b47770;font-weight:800';
  abandon.onclick=async()=>{
    if(S?.done){err('Ein abgeschlossenes Spiel kann nicht abgebrochen werden.');return}
-   if(!window.confirm(freeMode?'Freies Training endgültig abbrechen? Es zählt nicht in die Statistiken.':'Spiel abbrechen? Alle Aufnahmen werden verworfen, der Status geht zurück auf OFFEN.'))return;
+   const cancel=freeMode||meta.kind==='ladder';if(!window.confirm(cancel?'Spiel endgültig absagen? Die Aufnahmen werden verworfen und zählen nicht zur Statistik.':'Spiel abbrechen? Alle Aufnahmen werden verworfen, der Status geht zurück auf OFFEN.'))return;
    abandon.disabled=true;
    try{
-     await req('/abort',freeMode?{confirm:'ABBRECHEN'}:{mode:'reset',confirm:'ABBRECHEN',reason:'Am Board abgebrochen'});
+     await req('/abort',freeMode?{confirm:'ABBRECHEN'}:{mode:cancel?'cancel':'reset',confirm:'ABBRECHEN',reason:'Am Board abgebrochen'});
      back();
    }catch(e){abandon.disabled=false;err('Abbruch fehlgeschlagen: '+e.message)}
  };
- document.querySelector('#scorerView .columns .box')?.append(abandon);
+ abandon.id='v2Abandon';document.querySelector('#scorerView .columns .box:last-child')?.append(abandon);
 
  // Alternative X01 input: the keypad contains the REMAINING points, not the scored points.
  // Convert to a real visit so Neon history, averages, leg statistics and Undo remain consistent.
  function pointsFromRestscore(currentRest,targetRest){
    if(!Number.isInteger(currentRest)||!Number.isInteger(targetRest))throw Error('Bitte einen gültigen Restscore eingeben.');
    if(targetRest===0)throw Error('Für das Beenden des Legs bitte CHECK verwenden.');
-   if(targetRest===1)throw Error('Ein Restscore von 1 ist bei Double-Out nicht zulässig.');
+   if(targetRest===1&&S?.rules?.double_out!==false)throw Error('Ein Restscore von 1 ist bei Double-Out nicht zulässig.');
    if(targetRest<0)throw Error('Der Restscore darf nicht negativ sein.');
    if(targetRest>currentRest)throw Error('Der neue Restscore ist höher als der aktuelle. Bitte die letzte Aufnahme zurücknehmen.');
    const scored=currentRest-targetRest;
@@ -202,16 +223,7 @@
    const after=Number(entry);
    let points;
    try{points=pointsFromRestscore(before,after)}catch(e){err(e.message);return}
-   // Match ordinary score booking: with <=170 left the user may record missed doubles.
-   if(before<=170){
-     modal('<h2>Restscore '+after+'</h2><p>Gebuchte Aufnahme: '+points+' Punkte. Wie viele Versuche auf Doppel?</p><div class="actions" id="v2RestAttempts"></div><div class="actions"><button type="button" id="v2RestCancel">ABBRECHEN</button></div>');
-     for(let n=0;n<=3;n++){
-       const button=document.createElement('button');button.type='button';button.textContent=String(n);
-       button.onclick=()=>{closeModal();send(points,{checkout_attempts:n})};
-       $('v2RestAttempts').appendChild(button);
-     }
-     $('v2RestCancel').onclick=closeModal;
-   }else send(points);
+   bookVisit(points);
  });
  // Highlight the original keypad's 1/2/3 only if that dart count is a legal checkout.
  // A short tap remains the existing number input; a long press is handled above.
@@ -242,10 +254,10 @@
 
  const showWithUndo=showMatch;showMatch=function(){showWithUndo();
    for(let i=0;i<2;i++){const label=document.getElementById('l'+i);if(label&&S?.rules?.mode!=='sets')label.textContent=(S.legs?.[i]||0)+' Legs'}
-   undo.disabled=!S?.can_undo;abandon.disabled=!S||S.done;restScoreButton.disabled=!S||S.done;showBoard();updateCheckoutKeys()};
+   undo.disabled=!S?.can_undo;abandon.disabled=!S||S.done;restScoreButton.disabled=!S||S.done;noScore.disabled=!S||S.done;for(const b of $('quick').querySelectorAll('button'))b.disabled=!S||S.done;showBoard();updateCheckoutKeys()};
 
  req().then(async m=>{
-   meta=m;if(m.status==='cancelled'){back();return}if(!m.can_score&&m.status!=='finished')throw Error('Für dieses Spiel fehlen die Spielrechte');
+   meta=m;if(reportOnly&&m.status!=='finished')throw Error('Statistiken sind erst nach Spielende verfügbar');if(m.status==='cancelled'){back();return}if(!m.can_score&&m.status!=='finished')throw Error('Für dieses Spiel fehlen die Spielrechte');
    if(m.status==='open'||m.status==='running'){
      let starter=0;
      const previous=typeof m.state==='string'?JSON.parse(m.state||'{}'):(m.state||{});
@@ -265,6 +277,6 @@
      const img=document.createElement('img');img.className='v2-player-photo';img.alt='Spielerfoto';
      img.src='/dart/v2/api/players/'+encodeURIComponent(pid)+'/avatar';panel.prepend(img);
    }
-   S=normalize(m);entry='';showMatch();
- }).catch(e=>{oldScreen('loginView');err(e.message+' – Bitte zur Wettbewerbsübersicht zurückkehren.');});
+   S=normalize(m);entry='';if(reportOnly){completed=true;showMatch();scorer.style.visibility='hidden';statsReport(true,'Statistiken')}else showMatch();
+ }).catch(e=>{oldScreen('scorerView');document.querySelector('#scorerView .scorer').style.visibility='hidden';$('homebtn').classList.remove('hide');err(e.message+' – Bitte zum Menü zurückkehren.');});
 })();

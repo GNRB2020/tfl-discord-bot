@@ -84,5 +84,10 @@
     });
     return {names,legs,totalLegs,sets,rules,statisticalRows,bestRows,scoreboard,counter,values};
   }
-  return {summarize,band,group};
+  // Do not bother players with a double-attempt prompt while scoring.
+  // The actual checkout must still specify the finishing dart count.
+  const shouldAskDoubleAttempts=(rest,rules,checkoutOptions,enabled=true)=>
+    enabled && rules?.double_out!==false && Number.isInteger(rest) && rest>=2 && rest<=50 &&
+    Array.isArray(checkoutOptions) && checkoutOptions.length>0;
+  return {summarize,band,group,shouldAskDoubleAttempts};
 });

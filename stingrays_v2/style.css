@@ -485,3 +485,17 @@ main>#login:not([hidden]),main>#setup:not([hidden]),main>#changePassword:not([hi
 .simulation-result{display:grid;gap:8px}
 .simulation-result h4,.simulation-result p{margin:0}
 @media(max-width:650px){.center-board-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.center-panel{padding:10px}.simulation-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* Each match can expose multiple independent actions; do not stack them on
+   the same grid cell (especially Abort and Resume on tablets). */
+.dash-match{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.dash-match>div{flex:1 1 190px;min-width:0}
+.dash-match>div small{display:block;color:#b9b3a5}
+.dash-match button{grid-row:auto;grid-column:auto;min-height:44px;flex:0 1 auto}
+.dash-match>.chip{grid-row:auto;grid-column:auto}
+.dash-result>button{grid-column:1/-1;min-height:40px}
+.ladder-history-match>button{grid-column:1/-1;justify-self:start;min-height:40px}
+.sheet-form select[size]{height:auto;min-height:8rem}
+#resumeTrainingList,#completedTrainingList{margin-bottom:20px;max-height:430px;overflow:auto}
+body.standalone-training #trainingTabs,body.standalone-training #trainingPaneGames,body.standalone-training #trainingPaneTournaments{display:none!important}
+@media(max-width:580px){.dash-match>div{flex-basis:100%}.dash-match button{flex:1 1 120px}.ladder-history-match>button{justify-self:stretch}}

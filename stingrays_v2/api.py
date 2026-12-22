@@ -526,7 +526,8 @@ async def competition_list(req):
     await actor(req)
     async with pool(req).acquire() as db:
         rows=await db.fetch(f'''SELECT c.id,c.title,c.kind,c.status,c.starts_at,c.ends_at,c.rules,c.created_by,
-            (SELECT count(*) FROM {SCHEMA}.entries e WHERE e.competition_id=c.id) AS players
+            (SELECT count(*) FROM {SCHEMA}.entries e WHERE e.competition_id=c.id
+               AND NOT (COALESCE(c.rules->'merged_ladder_profiles','{{}}'::jsonb) ? e.player_id::text)) AS players
             FROM {SCHEMA}.competitions c WHERE c.deleted_at IS NULL ORDER BY c.created_at DESC''')
     return response(list(map(dict,rows)))
 
@@ -603,8 +604,9 @@ async def competition_detail(req):
         matches=await db.fetch(f'''SELECT m.id,m.phase_id,m.group_id,m.round_number,m.player1_id,m.player2_id,
             m.status,m.source,m.legs1,m.legs2,m.sets1,m.sets2,m.board_id,m.rules,m.finished_at
            FROM {SCHEMA}.matches m WHERE m.competition_id=$1 ORDER BY m.created_at''',cid)
+    merged=as_json(comp['rules']).get('merged_ladder_profiles') or {}
     return response({'competition':dict(comp),'phases':list(map(dict,phases)),'groups':list(map(dict,groups)),
-                     'entries':list(map(dict,entries)),'memberships':list(map(dict,membership)),'matches':list(map(dict,matches))})
+                     'entries':[dict(e) for e in entries if str(e['player_id']) not in merged],'memberships':list(map(dict,membership)),'matches':list(map(dict,matches))})
 
 async def add_entries(req):
     a=await actor(req);d=await body(req);cid=uid(req.match_info['cid']);ids=d.get('player_ids',[])
@@ -689,7 +691,7 @@ async def create_match(req):
     async with pool(req).acquire() as db:
       async with db.transaction():
         c=await db.fetchrow(f'''SELECT kind,status,starts_at,ends_at,created_by,rules FROM {SCHEMA}.competitions
-             WHERE id=$1 AND deleted_at IS NULL''',cid)
+             WHERE id=$1 AND deleted_at IS NULL FOR SHARE''',cid)
         if not c:raise web.HTTPNotFound()
         if c['kind'] not in ('ladder','training_tournament') and a['role']!='admin':raise web.HTTPForbidden(text='Nur Administratoren legen Vereinsbegegnungen an')
         if c['kind']=='training_tournament' and a['role']!='admin' and c['created_by']!=a['id']:
@@ -899,7 +901,6 @@ async def abort_match(req):
     mode=str(d.get('mode','reset'))
     if mode not in ('reset','cancel'):raise web.HTTPBadRequest(text='Ungültige Aktion')
     if d.get('confirm')!='ABBRECHEN':raise web.HTTPBadRequest(text='Bestätigung erforderlich')
-    if mode=='cancel' and a['role']!='admin':raise web.HTTPForbidden(text='Nur Administratoren dürfen Begegnungen absagen')
     async with pool(req).acquire() as db:
       async with db.transaction():
         m=await db.fetchrow(f'''SELECT id,competition_id,status,state,player1_id,player2_id FROM {SCHEMA}.matches
@@ -907,6 +908,10 @@ async def abort_match(req):
         if not m:raise web.HTTPNotFound()
         if m['status'] not in ('open','running'):raise web.HTTPConflict(text='Nur offene und laufende Begegnungen dürfen abgebrochen werden')
         own=a['player_id'] in (m['player1_id'],m['player2_id'])
+        if mode=='cancel' and a['role']!='admin':
+            kind=await db.fetchval(f'SELECT kind FROM {SCHEMA}.competitions WHERE id=$1 AND deleted_at IS NULL',m['competition_id'])
+            if kind!='ladder' or not (own or a['role']=='tournament'):
+                raise web.HTTPForbidden(text='Nur Administratoren oder beteiligte Ladder-Spieler/Turnierleitung dürfen absagen')
         if mode=='reset':
             if m['status']!='running':raise web.HTTPConflict(text='Nur laufende Spiele auf OPEN zurücksetzen')
             if not (own or a['role'] in ('admin','tournament') or await allowed_to_manage(db,a,m['competition_id'])):
@@ -937,6 +942,12 @@ async def reset_match(req):
         if m['status'] not in ('running','open','cancelled'):
             raise web.HTTPConflict(text='Abgeschlossene Ergebnisse benötigen eine gesonderte Korrektur einschließlich ELO- und Tabellenneuberechnung')
         if m['status']=='cancelled' and a['role']!='admin':raise web.HTTPForbidden(text='Nur Administratoren dürfen abgesagte Spiele reaktivieren')
+        if m['status']=='cancelled':
+            comp=await db.fetchrow(f'SELECT kind,rules FROM {SCHEMA}.competitions WHERE id=$1',m['competition_id'])
+            if comp and comp['kind']=='ladder':
+                merged=as_json(comp['rules']).get('merged_ladder_profiles') or {}
+                if any(str(pid) in merged for pid in (m['player1_id'],m['player2_id'])):
+                    raise web.HTTPConflict(text='Diese abgesagte Begegnung enthält ein zusammengeführtes Ladder-Profil')
         await db.execute(f'''DELETE FROM {SCHEMA}.throws WHERE match_id=$1''',mid)
         await db.execute(f'''DELETE FROM {SCHEMA}.match_legs WHERE match_id=$1''',mid)
         await db.execute(f'''DELETE FROM {SCHEMA}.match_sets WHERE match_id=$1''',mid)
@@ -1150,7 +1161,7 @@ async def undo_visit(req):
         await db.execute(f"UPDATE {SCHEMA}.match_claims SET lease_until=now()+interval '45 minutes' WHERE match_id=$1",mid)
     return response({'state':previous,'version':m['state_version']+1})
 
-async def apply_elo(db,m,legs,sets):
+async def apply_elo(db,m,legs,sets,event_at=None):
     cid=m['competition_id'];a=m['player1_id'];b=m['player2_id']
     for pid in (a,b):
         await db.execute(f'''INSERT INTO {SCHEMA}.ladder_ratings(competition_id,player_id)
@@ -1166,8 +1177,8 @@ async def apply_elo(db,m,legs,sets):
         await db.execute(f'''UPDATE {SCHEMA}.ladder_ratings SET elo=elo+$3::numeric,played=played+1,
            wins=wins+$4,draws=draws+$5,losses=losses+$6,legs_for=legs_for+$7,legs_against=legs_against+$8
            WHERE competition_id=$1 AND player_id=$2''',cid,pid,delta,int(outcome==1),int(outcome==.5),int(outcome==0),lf,la)
-        await db.execute(f'''INSERT INTO {SCHEMA}.ladder_events(competition_id,match_id,player_id,elo_before,expected,outcome,k_factor,elo_change,elo_after)
-           VALUES($1,$2,$3,$4,$5,$6,64,$7,$8)''',cid,m['id'],pid,old[pid],expected,outcome,delta,old[pid]+delta)
+        await db.execute(f'''INSERT INTO {SCHEMA}.ladder_events(competition_id,match_id,player_id,elo_before,expected,outcome,k_factor,elo_change,elo_after,created_at)
+           VALUES($1,$2,$3,$4,$5,$6,64,$7,$8,COALESCE($9::timestamptz,now()))''',cid,m['id'],pid,old[pid],expected,outcome,delta,old[pid]+delta,event_at)
 
 async def manual_result(req):
     a=await actor(req,'admin');d=await body(req);mid=uid(req.match_info['mid'])
@@ -1815,12 +1826,14 @@ async def stats(req):
 async def tournament_statistics(req):
     await actor(req);cid=uid(req.match_info['cid'])
     async with pool(req).acquire() as db:
-        c=await db.fetchrow(f'SELECT kind,title FROM {SCHEMA}.competitions WHERE id=$1 AND deleted_at IS NULL',cid)
-        if not c or c['kind']=='ladder':raise web.HTTPNotFound(text='Turnier nicht gefunden')
+        c=await db.fetchrow(f'SELECT kind,title,rules FROM {SCHEMA}.competitions WHERE id=$1 AND deleted_at IS NULL',cid)
+        if not c:raise web.HTTPNotFound(text='Wettbewerb nicht gefunden')
         people=await db.fetch(f"""SELECT p.id,p.display_name FROM {SCHEMA}.entries e
             JOIN {SCHEMA}.players p ON p.id=e.player_id WHERE e.competition_id=$1 ORDER BY p.display_name""",cid)
         matches=await db.fetch(f"""SELECT player1_id,player2_id,legs1,legs2,sets1,sets2,state,source
             FROM {SCHEMA}.matches WHERE competition_id=$1 AND status='finished' """,cid)
+    merged=as_json(c.get('rules')).get('merged_ladder_profiles') or {}
+    people=[r for r in people if str(r['id']) not in merged]
     result={r['id']:{'player_id':r['id'],'name':r['display_name'],'games':0,'wins':0,'draws':0,'losses':0,
         'legs_for':0,'legs_against':0,'points':0,'darts':0,'first9_points':0,'first9_darts':0,
         '60plus':0,'80plus':0,'95plus':0,'100plus':0,'133plus':0,'140plus':0,'171plus':0,'180':0,'exact133':0,
@@ -2152,8 +2165,9 @@ async def overview(req):
             free=await db.fetch(f'''SELECT m.id,m.status,m.finished_at,m.created_at,m.player1_id,m.player2_id,m.state,
                 p1.display_name AS player1,p2.display_name AS player2 FROM {SCHEMA}.free_x01_matches m
                 JOIN {SCHEMA}.players p1 ON p1.id=m.player1_id JOIN {SCHEMA}.players p2 ON p2.id=m.player2_id
-                WHERE (m.player1_id=$1 OR m.player2_id=$1) AND m.status IN ('finished','running','open')
-                ORDER BY m.created_at DESC LIMIT 30''',viewed)
+                WHERE (m.player1_id=$1 OR m.player2_id=$1) AND
+                  (m.status='finished' OR (m.status IN ('running','open') AND m.created_by=$2))
+                ORDER BY m.created_at DESC LIMIT 60''',viewed,a['id'])
             ladder=await db.fetch(f'''SELECT r.competition_id,c.title,r.elo,r.played,r.wins,r.draws,r.losses,
                  CASE WHEN r.played>0 THEN (SELECT count(*)+1 FROM {SCHEMA}.ladder_ratings z
                     WHERE z.competition_id=r.competition_id AND z.played>0 AND z.elo>r.elo) ELSE NULL END AS position
@@ -2255,6 +2269,7 @@ def register_stingrays_v2(app):
     from .tournament_automation import setup as auto_training_setup, live_games as auto_live_games, report as auto_training_report
     from .competition_wizard import create_group_plan, choose_wildcards
     from .tournament_center import overview as tournament_center_overview, simulation as tournament_center_simulation
+    from .ladder_merge import merge_ladder_profiles
     from .tournament_automation import wildcard_overview, retry_progress
     routes=[
       ('POST','/dart/v2/api/training/tournament/setup',auto_training_setup),
@@ -2302,6 +2317,7 @@ def register_stingrays_v2(app):
       ('GET','/dart/v2/api/competitions/{cid}/standings',standings),
       ('POST','/dart/v2/api/competitions/{cid}/tournament-settings',update_tournament_configuration),
       ('POST','/dart/v2/api/competitions/{cid}/ladder-conditions',update_ladder_conditions),
+      ('POST','/dart/v2/api/competitions/{cid}/merge-ladder-profiles',merge_ladder_profiles),
       ('GET','/dart/v2/api/competitions/{cid}/players/{pid}/history',ladder_player_history),
       ('GET','/dart/v2/api/matches/{mid}',match_state),
       ('POST','/dart/v2/api/matches/{mid}/start',start_match),
@@ -2332,7 +2348,7 @@ def register_stingrays_v2(app):
       ('GET','/dart/v2/api/training/highscores',training_highscores),
     ]
     for method,path,handler in routes:app.router.add_route(method,path,handler)
-    print('[STINGRAYS V2] stable release 20261027 installed under /dart/v2/')
+    print('[STINGRAYS V2] Scorer- & Ladder-Update 20261222 installed under /dart/v2/')
 
 # The existing Google-Sheets League remains authoritative until an administrator
 # explicitly imports a checked copy. No old record is mutated by these routes.

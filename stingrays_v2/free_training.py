@@ -55,8 +55,9 @@ def access(a,row):
 async def detail(req):
     a=await actor(req);mid=uid(req.match_info['mid'])
     async with pool(req).acquire() as db:row=await get_row(db,mid)
-    access(a,row);r=dict(row)
-    r['can_score']=True
+    if row['status']!='finished' or a['player_id'] not in (row['player1_id'],row['player2_id']):access(a,row)
+    r=dict(row)
+    r['can_score']=row['status'] in ('open','running')
     if row['status']=='finished':r['summary']=unpack(row).summary()
     return response(r)
 
@@ -139,7 +140,40 @@ async def abort(req):
         await db.execute("UPDATE stingrays_app.free_x01_matches SET status='cancelled', state_version=state_version+1,finished_at=NULL WHERE id=$1",mid)
     return response({'ok':True,'status':'cancelled'})
 
+
+async def list_matches(req):
+    """Own unfinished games and pageable completed games involving the caller."""
+    a=await actor(req)
+    try:offset=int(req.query.get('offset','0'))
+    except (ValueError,TypeError):raise web.HTTPBadRequest(text='Ungültige Seite')
+    if not 0<=offset<=100000:raise web.HTTPBadRequest(text='Ungültige Seite')
+    async with pool(req).acquire() as db:
+        rows=await db.fetch("""WITH chosen AS (
+           SELECT id FROM stingrays_app.free_x01_matches
+            WHERE created_by=$1 AND status IN ('open','running')
+           UNION ALL
+           (SELECT id FROM stingrays_app.free_x01_matches
+            WHERE status='finished' AND (created_by=$1 OR player1_id=$2 OR player2_id=$2)
+            ORDER BY COALESCE(finished_at,created_at) DESC,id DESC LIMIT 51 OFFSET $3))
+            SELECT m.id,m.status,m.created_at,m.finished_at,m.player1_id,m.player2_id,
+            m.state->'remaining' AS remaining,m.state->'legs' AS legs,m.state->'sets' AS sets,
+            p1.display_name AS player1,p2.display_name AS player2
+            FROM chosen x JOIN stingrays_app.free_x01_matches m ON m.id=x.id
+            JOIN stingrays_app.players p1 ON p1.id=m.player1_id
+            JOIN stingrays_app.players p2 ON p2.id=m.player2_id
+            ORDER BY CASE WHEN m.status IN ('running','open') THEN 0 ELSE 1 END,
+                     COALESCE(m.finished_at,m.created_at) DESC,m.id DESC""",a['id'],a['player_id'],offset)
+    opened=[];finished=[]
+    for m in rows:
+        row=dict(m)
+        for key in ('remaining','legs','sets'):
+            value=row[key];row[key]=json.loads(value) if isinstance(value,str) else value
+        (finished if row['status']=='finished' else opened).append(row)
+    return response({'open':opened,'finished':finished[:50],'more':len(finished)>50,'next_offset':offset+50})
+
+
 def register(app):
+    app.router.add_get('/dart/v2/api/free-x01',list_matches)
     app.router.add_post('/dart/v2/api/free-x01',create)
     app.router.add_get('/dart/v2/api/free-x01/{mid}',detail)
     app.router.add_post('/dart/v2/api/free-x01/{mid}/start',start)

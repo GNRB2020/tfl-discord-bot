@@ -1,8 +1,9 @@
 /* V2 login + Neon persistence; original Sau/Tauziehen scorers remain in dart_ui. */
 (()=>{'use strict';
-const mode=new URLSearchParams(location.search).get('kind')||'sau';
+const params=new URLSearchParams(location.search);
+const mode=params.get('kind')||'sau';
 const storageKey='stingrays-v2-training-'+mode;
-let currentId=sessionStorage.getItem(storageKey)||null;
+let currentId=params.get('game')||(params.get('new')==='1'?null:sessionStorage.getItem(storageKey))||null;
 const $=id=>document.getElementById(id);
 const http=async(url,payload)=>{
  const opts={credentials:'same-origin',cache:'no-store',headers:{Accept:'application/json'}};
@@ -106,7 +107,7 @@ function renderBobs(){screen('bobs27View');$('bobsName').textContent=S.name;$('b
 }
 // Reuse current training after accidental refresh; all visits live in Neon.
 (async()=>{try{
- if(currentId){try{display(await api('state'))}catch{currentId=null;sessionStorage.removeItem(storageKey);await choose(mode)}}
+ if(currentId){try{const result=await api('state');if(result.kind!==mode)throw Error('Falscher Trainingsmodus');sessionStorage.setItem(storageKey,currentId);display(result)}catch(e){if(params.get('game'))throw e;currentId=null;sessionStorage.removeItem(storageKey);await choose(mode)}}
  else await choose(mode);
 }catch(e){err(e.message);screen('menuView')}})();
 })();

@@ -82,3 +82,71 @@ button.red,.red{background:#6e342e!important;border-color:#b37e6c!important}
 @media(max-width:680px){.v2-versus{min-width:440px}.v2-versus td:first-child,.v2-versus td:last-child{font-size:14px}}
 
 .v2-advancement-warning{color:#f7dab0;border:1px solid #b88d4d;background:#47372a;border-radius:8px;padding:10px;font-weight:700}
+
+/* V2 tablet layout: reserve the available height for the number pad first.
+   Very short viewports scroll instead of shrinking number keys. */
+#scorerView{overflow:auto;overscroll-behavior:contain}
+#scorerView .scorer{grid-template-rows:auto minmax(100px,auto) minmax(310px,1fr)!important;gap:6px;min-height:100%}
+#scorerView .players{gap:6px!important}
+#scorerView .player{padding:8px!important;align-items:center!important}
+#scorerView .player .name{font-size:clamp(14px,2.1vw,22px)!important;overflow-wrap:anywhere}
+#scorerView .player .score{font-size:clamp(34px,6.6vh,76px)!important}
+#scorerView .player .liveavg{font-size:clamp(18px,3.3vh,32px)!important}
+#scorerView .player > div{gap:2px!important}
+#scorerView .player .v2-player-photo{width:clamp(28px,4vw,48px);height:clamp(28px,4vw,48px)}
+#scorerView .v2-recent-list{margin-top:2px;gap:3px}
+#scorerView .v2-visit{font-size:clamp(11px,1.8vh,19px);padding:2px 4px;min-width:28px}
+#scorerView .v2-match-tabs{max-height:none;gap:4px;flex-wrap:wrap}
+#scorerView .v2-match-tabs button{min-height:34px!important;flex:1 1 0;white-space:nowrap;font-size:clamp(10px,1.55vw,14px)!important;padding:4px 6px}
+#scorerView #v2DoubleToggle[aria-pressed="false"]{background:#333!important;border-color:#aaa!important}
+#scorerView .columns{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:7px;min-height:310px}
+#scorerView .columns .box{padding:7px;gap:5px;min-width:0}
+#scorerView .entry{min-height:44px;font-size:clamp(30px,5vh,48px)}
+#scorerView .pad{grid-template-rows:repeat(4,minmax(48px,1fr));gap:5px}
+#scorerView .pad button{font-size:clamp(26px,4.6vh,46px);min-height:48px;line-height:1}
+#scorerView .quick{grid-template-rows:repeat(4,minmax(38px,1fr));gap:5px}
+#scorerView .quick button{min-height:38px;font-size:clamp(19px,3.3vh,33px)}
+#scorerView .footer:has(#v2RestScore){grid-template-columns:repeat(4,minmax(0,1fr));min-height:49px;gap:4px}
+#scorerView .footer button{min-height:49px!important;font-size:clamp(10px,1.45vw,15px)!important;line-height:1.15;padding:3px!important;white-space:normal;overflow-wrap:normal}
+#scorerView #v2NoScore{background:#75402d!important;border-color:#e4b07d!important;font-weight:900}
+#scorerView #v2Undo,#scorerView #v2Abandon{min-height:35px;font-size:clamp(10px,1.55vw,15px);padding:4px}
+#scorerView #last{line-height:1.1;min-height:12px}
+@media (max-height:740px) and (min-width:581px){
+ #scorerView .scorer{grid-template-rows:auto auto minmax(310px,1fr)!important}
+ #scorerView .player{padding:5px!important;gap:4px!important}
+ #scorerView .player .score{font-size:clamp(32px,6vh,56px)!important}
+ #scorerView .player .v2-recent-head{display:none}
+ #scorerView .v2-central{padding:3px;gap:2px}
+ #scorerView .v2-central strong{font-size:clamp(24px,4.8vh,42px)}
+ #scorerView .player .meta{font-size:11px}
+ #scorerView .columns .box:last-child{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:auto minmax(155px,1fr) auto auto}
+ #scorerView .columns .box:last-child>.headline,#scorerView .columns .box:last-child>.quick,#scorerView .columns .box:last-child>#last{grid-column:1/-1}
+ #scorerView #v2Undo,#scorerView #v2Abandon{min-height:38px}
+}
+@media (max-width:580px){
+ #scorerView .scorer{height:auto;grid-template-rows:auto auto auto!important}
+ #scorerView .columns{grid-template-columns:1fr;min-height:0}
+ #scorerView .pad{min-height:260px;grid-template-rows:repeat(4,minmax(60px,1fr))}
+ #scorerView .quick{min-height:190px}
+ #scorerView .player{flex-direction:column!important}
+ #scorerView .player .score{font-size:38px!important}
+ #scorerView .player .v2-player-photo{display:none}
+}
+/* Explicit minimums keep flexbox from overflowing grid tracks at low heights. */
+#scorerView .scorer{grid-template-rows:auto minmax(100px,auto) minmax(352px,1fr)!important}
+#scorerView .columns{min-height:352px}
+#scorerView .pad{min-height:207px}
+#scorerView .quick{min-height:167px}
+@media(max-height:740px) and (min-width:581px){#scorerView .scorer{grid-template-rows:auto auto minmax(352px,1fr)!important}}
+@media(max-width:580px){#scorerView .scorer{grid-template-rows:auto auto auto!important}#scorerView .columns{min-height:0}#scorerView .pad{min-height:260px}}
+@media(max-height:580px) and (min-width:581px){
+ #scorerView .scorer{grid-template-rows:auto auto minmax(320px,1fr)!important;gap:4px}
+ #scorerView .columns{min-height:320px}
+ #scorerView .columns .box{padding:5px;gap:4px}
+ #scorerView .entry{min-height:36px;font-size:30px}
+ #scorerView .pad{min-height:191px;grid-template-rows:repeat(4,minmax(44px,1fr))}
+ #scorerView .pad button{min-height:44px;font-size:28px}
+ #scorerView .footer:has(#v2RestScore),#scorerView .footer button{min-height:44px!important}
+ #scorerView .v2-match-tabs button{min-height:30px!important}
+ #scorerView .quick{min-height:155px}
+}

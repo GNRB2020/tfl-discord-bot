@@ -172,7 +172,21 @@ async def action(req):
             version=version+1,finished=$4,updated_at=now() WHERE id=$1''',mid,json.dumps(s),json.dumps(row['state']) if not isinstance(row['state'],str) else row['state'],s['finished'])
         return response(state_out(s,mid,row['version']+1,row['state']))
 
+
+async def list_open(req):
+    a=await actor(req)
+    async with pool(req).acquire() as db:
+        rows=await db.fetch(f"""SELECT id,kind,state,updated_at FROM {SCHEMA}.training_games
+             WHERE account_id=$1 AND finished=false ORDER BY updated_at DESC""",a['id'])
+    result=[]
+    for row in rows:
+        state=json.loads(row['state']) if isinstance(row['state'],str) else row['state']
+        result.append({'id':row['id'],'kind':row['kind'],'updated_at':row['updated_at'],
+                       'name':state.get('name') or ' / '.join(state.get('names',[]))})
+    return response(result)
+
 def register(app):
+    app.router.add_get('/dart/v2/api/training-games',list_open)
     app.router.add_get('/dart/v2/training/scorer/',page)
     app.router.add_get('/dart/v2/api/training-games/players',players)
     app.router.add_post('/dart/v2/api/training-games',new)

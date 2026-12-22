@@ -48,7 +48,7 @@ function participantName(id,name){const row=el('span',undefined,'participant-nam
 // Zur Verwaltung gelangt man über den Zurück-Link des Scorers.
 function openGameWindow(url){window.location.assign(url);return true}
 function launchTrainingWindow(kind){
- if(kind==='sau'||kind==='tug'||kind==='bobs')return window.location.assign('/dart/v2/training/scorer/?kind='+encodeURIComponent(kind==='bobs'?'bobs27':kind));
+ if(kind==='sau'||kind==='tug'||kind==='bobs')return window.location.assign('/dart/v2/training/scorer/?new=1&kind='+encodeURIComponent(kind==='bobs'?'bobs27':kind));
  window.location.assign('/dart/v2/?training='+encodeURIComponent(kind));
 }
 
@@ -89,6 +89,14 @@ function configure(title,fields,submitText='Speichern'){
   const conditional=[];
   for(const f of fields){const label=el('label',f.label||f.name);let control;
    if(f.type==='select'){control=el('select');for(const [id,name] of f.options||[])control.append(new Option(name,id));if(f.value!==undefined)control.value=String(f.value)}
+   else if(f.type==='search-select'){
+    const search=el('input');search.type='search';search.placeholder='Name suchen …';search.setAttribute('aria-label','Gegnernamen suchen');
+    control=el('select');control.size=5;control.setAttribute('aria-label',f.label||'Spieler auswählen');
+    const all=f.options||[];
+    const normalized=x=>String(x).toLocaleLowerCase('de').normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+    const fill=()=>{const old=control.value,term=normalized(search.value.trim());clear(control);for(const [id,name] of all.filter(x=>normalized(x[1]).includes(term)))control.append(new Option(name,id));control.value=old;};
+    search.oninput=fill;label.append(search);fill();
+   }
    else if(f.type==='multi'){
     control=el('div',undefined,'checklist-search');const search=document.createElement('input');search.type='search';
     search.placeholder='Spieler suchen …';search.setAttribute('aria-label','Liste durchsuchen');
@@ -198,11 +206,11 @@ async function dashboard(){
  for(const m of d.own_open){const x=el('div',undefined,'dash-match');const names=el('div',undefined,'dash-player-pair');names.append(participantName(m.player1_id,m.player1),el('span','–'),participantName(m.player2_id,m.player2));
   const heading=el('div');heading.append(el('small',m.title),names);x.append(heading,el('span',m.status==='running'?'Laufend':m.status==='cancelled'?'Abgesagt':'Offen','chip'));
   x.append(action(previewId?'Spiel ansehen':m.status==='running'?'Fortsetzen':'Scorer starten',()=>previewId?notice('Die Vorschau ist schreibgeschützt.',true):
-   m.kind==='free_x01'?openGameWindow('/dart/v2/spiel/?free=1&match='+encodeURIComponent(m.id)):openScorer(m.id),'primary'));
-  if(m.status==='running'&&!previewId)x.append(action('Abbrechen',async()=>{
-    if(!await approve('Laufendes Spiel abbrechen','Die bisherigen Aufnahmen dieses Spiels werden verworfen. Das Spiel zählt nicht für Statistiken.'))return;
+   m.kind==='free_x01'?openGameWindow('/dart/v2/spiel/?free=1&match='+encodeURIComponent(m.id)):openScorer(m.id,m.competition_id),'primary'));
+  if((m.status==='running'||['ladder','free_x01'].includes(m.kind)&&m.status==='open')&&!previewId)x.append(action('Abbrechen',async()=>{
+    if(!await approve('Spiel abbrechen','Die bisherigen Aufnahmen dieses Spiels werden verworfen. Das Spiel zählt nicht für Statistiken.'))return;
     try{await api(m.kind==='free_x01'?'/free-x01/'+m.id+'/abort':'/matches/'+m.id+'/abort',
-       m.kind==='free_x01'?{confirm:'ABBRECHEN'}:{mode:'reset',confirm:'ABBRECHEN',reason:'Im Dashboard abgebrochen'});
+       m.kind==='free_x01'?{confirm:'ABBRECHEN'}:{mode:m.kind==='ladder'?'cancel':'reset',confirm:'ABBRECHEN',reason:'Im Dashboard abgebrochen'});
        await dashboard();notice('Spiel abgebrochen.')}catch(e){notice('Spielabbruch fehlgeschlagen: '+e.message,true)}
    },'subtle'));
   list.append(x)}
@@ -212,7 +220,7 @@ async function dashboard(){
   const win=left?value1>value2:value2>value1,draw=value1===value2;
   const x=el('article',undefined,'dash-result'),names=el('div',undefined,'dash-result-players');names.append(participantName(m.player1_id,m.player1),el('span','–'),participantName(m.player2_id,m.player2));
   const outcome=el('strong',(value1??0)+':'+(value2??0)+(draw?' · U':win?' · S':' · N'));outcome.classList.add(win?'result-win':draw?'result-draw':'result-loss');
-  x.append(names,outcome,el('small',m.title+' · '+(m.finished_at?new Date(m.finished_at).toLocaleDateString('de-DE'):'Abgeschlossen')));recent.append(x)}
+  x.append(names,outcome,el('small',m.title+' · '+(m.finished_at?new Date(m.finished_at).toLocaleDateString('de-DE'):'Abgeschlossen')),action('Matchstatistik',()=>openMatchReport(m.id,m.competition_id,m.kind==='free_x01'),'subtle'));recent.append(x)}
  if(!d.recent.length)recent.append(el('p','Noch keine abgeschlossenen Spiele.','helper'));
 }
 async function quickLadder(){
@@ -223,11 +231,13 @@ async function quickLadder(){
   const other=detail.entries.filter(x=>x.player_id!==user.player_id&&x.status==='active');
   if(!detail.entries.some(x=>x.player_id===user.player_id&&x.status==='active'))return notice('Dein Vereinsprofil ist in dieser Ladder nicht angemeldet. Bitte die Profilverknüpfung prüfen.',true);
   if(!other.length)return notice('Keine Gegner in dieser Ladder vorhanden.',true);
-  const fields=[{name:'opponent',label:'Gegner',type:'select',options:other.map(x=>[x.player_id,x.display_name]),required:true},
+  const fields=[{name:'opponent',label:'Gegner',type:'search-select',options:other.map(x=>[x.player_id,x.display_name]).sort((a,b)=>a[1].localeCompare(b[1],'de')),required:true},
     {name:'best',label:'Best of X Legs (mindestens 5)',type:'number',value:5,min:5,max:101,required:true}];
   let d=await configure('Schnelles Ladderspiel',fields,'Scorer starten');if(!d)return;
   const n=Number(d.best);if(!Number.isInteger(n)||n<5||n>101)return notice('Best of X muss eine ganze Zahl ab 5 sein.',true);
   const seasonId=season.id;
+  const existing=detail.matches.find(m=>['open','running'].includes(m.status)&&[m.player1_id,m.player2_id].includes(user.player_id)&&[m.player1_id,m.player2_id].includes(d.opponent));
+  if(existing){if(await approve('Vorhandenes Ladderspiel','Für diese Paarung besteht bereits ein Spiel. Jetzt öffnen?'))openScorer(existing.id,seasonId);return}
   const match=await api('/competitions/'+seasonId+'/matches',{player1_id:user.player_id,player2_id:d.opponent,rules:{mode:'legs',max_legs:n,allow_draw:n%2===0}});
   location.assign('/dart/v2/spiel/?match='+encodeURIComponent(match.id)+'&competition='+encodeURIComponent(seasonId));
  }catch(err){notice('Ladderspiel konnte nicht gestartet werden: '+err.message,true)}
@@ -746,7 +756,7 @@ async function quickTraining(){
       {name:'best',label:'Best of X Legs',type:'number',value:5,min:1,max:101,required:true,when:['mode','legs']},
       {name:'sets',label:'Best of X Sets (ungerade)',type:'number',value:3,min:1,max:21,required:true,when:['mode','sets']},
       {name:'per',label:'Legs pro Set (ungerade)',type:'number',value:3,min:1,max:21,required:true,when:['mode','sets']}], 'Training starten');
-  if(!d)return;if(!own)return notice('Deinem Konto ist kein Spielerprofil zugeordnet.',true);
+  if(!d){location.assign('/dart/v2/?view=training');return}if(!own)return notice('Deinem Konto ist kein Spielerprofil zugeordnet.',true);
   const best=Number(d.mode==='sets'?d.sets:d.best),per=Number(d.per||3);
   if(d.mode==='sets'&&(best%2!==1||per%2!==1))return notice('Setmodus benötigt ungerade Werte.',true);
   if(!Number.isInteger(best)||best<1||best>101)return notice('Ungültige Matchlänge.',true);
@@ -896,6 +906,10 @@ async function startMiniTraining(kind){
   if(!me)throw Error('Eigenes Spielerprofil nicht gefunden');
   const others=players.filter(p=>p.id!==user.player_id&&p.is_member!==false&&p.is_active!==false);
   if(kind!=='minigolf'&&!others.length)throw Error('Kein Gegnerprofil verfügbar');
+  const savedKey=new URLSearchParams(location.search).get('resume');
+  const saved=window.StingrayMiniGames.resumable?.(user.id).find(x=>x.key===savedKey&&x.state.kind===kind);
+  if(savedKey&&!saved)throw Error('Lokaler Spielstand fehlt oder gehört nicht zu diesem Konto.');
+  if(saved){await mountMini(saved.state.kind,saved.state.settings,saved.state.ids,saved.state.names,saved.key);return}
   const fields=[];
   if(kind==='minigolf')fields.push({name:'returnMode',label:'Phase 2 – Rückweg (optional)',type:'select',value:'none',options:[['none','Ohne Rückweg – nur Phase 1'],['final','Endscore checken'],['all','Alle Zwischenscores checken (rückwärts)']]});
   if(kind==='tictactoe')fields.push({name:'variant',label:'Spielvariante',type:'select',value:'doubles',options:[['doubles','Variante A – 9 zufällige Doppel'],['checks','Variante B – 9 unterschiedliche Checks']]});
@@ -905,7 +919,7 @@ async function startMiniTraining(kind){
   }
   fields.push({name:'opponent',label:'Gegner',type:'select',options:kind==='minigolf'?[['','Alleine'],...others.map(p=>[p.id,p.display_name])]:others.map(p=>[p.id,p.display_name])});
   fields.push({name:'first',label:'Wer beginnt?',type:'select',value:'me',options:[['me','Ich'],['opponent','Gegner (falls vorhanden)'],['random','Zufall']]});
-  const choice=await configure(window.StingrayMiniGames.games[kind],fields,'Spiel starten');if(!choice)return;
+  const choice=await configure(window.StingrayMiniGames.games[kind],fields,'Spiel starten');if(!choice){location.assign('/dart/v2/?view=training');return}
   const opp=others.find(p=>p.id===choice.opponent);
   if(kind!=='minigolf'&&!opp)throw Error('Bitte Gegner auswählen');
   const ids=[me.id,...(opp?[opp.id]:[])],names=[me.display_name,...(opp?[opp.display_name]:[])];
@@ -917,19 +931,57 @@ async function startMiniTraining(kind){
    settings.low=Number(choice.low);settings.high=Number(choice.high);
    window.StingrayMiniGames.engine.validRange(settings.low,settings.high,kind==='connect4'?42:9,kind);
   }
-  const host=$('trainingMode');host.hidden=false;
-  clear(host);
-  const back=action('← Zurück zum Training',()=>location.assign('/dart/v2/?view=training'),'subtle');back.className='training-back';host.append(back);
-  const board=el('section');host.append(board);
-  await window.StingrayMiniGames.mount({host:board,kind,settings,ids,names,save:data=>api('/training/minigames',{kind,players:ids,result:data}),loadScores:mode=>api('/training/highscores?kind='+encodeURIComponent(mode))});
-  // The back link belongs outside the game renderer and survives re-renders.
+  await mountMini(kind,settings,ids,names);
  }catch(e){notice(e.message,true)}
+}
+async function mountMini(kind,settings,ids,names,resumeKey){
+ const host=$('trainingMode');host.hidden=false;clear(host);
+ const back=action('← Zurück zum Training',()=>location.assign('/dart/v2/?view=training'),'subtle');back.className='training-back';host.append(back);
+ const board=el('section');host.append(board);
+ await window.StingrayMiniGames.mount({host:board,kind,settings,ids,names,owner:user.id,resumeKey,save:data=>api('/training/minigames',{kind,players:ids,result:data}),loadScores:mode=>api('/training/highscores?kind='+encodeURIComponent(mode))});
 }
 for(const kind of ['football','minigolf','tictactoe','connect4']){
  const target=$(kind+'Training');if(target)target.onclick=()=>launchTrainingWindow(kind);
 }
 
 async function loadTraining(){
+ const resume=$('resumeTrainingList'),past=$('completedTrainingList');clear(resume);clear(past);
+ const [free,solo]=await Promise.allSettled([api('/free-x01'),api('/training-games')]);
+ if(free.status==='fulfilled'){
+   function trainingMatch(game){
+     const x=el('article',undefined,'dash-match');
+     const names=el('div');names.append(el('strong',game.player1+' – '+game.player2),el('small','Freies X01 · '+(game.status==='finished'?new Date(game.finished_at||game.created_at).toLocaleDateString('de-DE'):game.status==='running'?'Laufend':'Offen')));
+     x.append(names);return x;
+   }
+   for(const game of free.value.open){
+     const x=trainingMatch(game);
+     if(game.remaining)x.append(el('span','Rest: '+game.remaining.join(' : ')));
+     x.append(action(game.status==='running'?'Fortsetzen':'Starten',()=>openGameWindow('/dart/v2/spiel/?free=1&match='+encodeURIComponent(game.id)),'primary'),
+       action('Abbrechen',async()=>{if(!await approve('Training abbrechen','Das Spiel endgültig absagen?'))return;try{await api('/free-x01/'+game.id+'/abort',{confirm:'ABBRECHEN'});await loadTraining()}catch(e){notice(e.message,true)}},'subtle'));
+     resume.append(x);
+   }
+   function pastPage(data){
+     for(const game of data.finished){
+       const x=trainingMatch(game),score=(game.sets||[]).some(Number)?game.sets:game.legs;
+       x.append(el('strong',(score||[0,0]).join(' : ')),action('Matchstatistik',()=>openMatchReport(game.id,null,true),'primary'));past.append(x);
+     }
+     if(data.more){const more=action('Weitere Spiele laden',async()=>{more.disabled=true;try{const next=await api('/free-x01?offset='+data.next_offset);more.remove();pastPage(next)}catch(e){more.disabled=false;notice(e.message,true)}},'subtle');past.append(more)}
+   }
+   pastPage(free.value);
+ }else resume.append(el('p','Freie X01-Spiele konnten nicht geladen werden: '+free.reason.message,'error'));
+ if(solo.status==='fulfilled'){
+   for(const game of solo.value){
+     const title={sau:'Gegen die Sau',bobs27:'Bob’s 27',tug:'Tauziehen'}[game.kind]||game.kind;
+     const x=el('article',undefined,'dash-match');x.append(el('strong',title+' · '+game.name),action('Fortsetzen',()=>openGameWindow('/dart/v2/training/scorer/?kind='+encodeURIComponent(game.kind)+'&game='+encodeURIComponent(game.id)),'primary'));resume.append(x);
+   }
+ }else resume.append(el('p','Einzeltrainings konnten nicht geladen werden: '+solo.reason.message,'error'));
+ for(const item of window.StingrayMiniGames?.resumable?.(user.id)||[]){
+   const x=el('article',undefined,'dash-match');
+   x.append(el('strong',window.StingrayMiniGames.games[item.state.kind]+' · '+item.state.names.join(' – ')),action('Fortsetzen',()=>openGameWindow('/dart/v2/?training='+encodeURIComponent(item.state.kind)+'&resume='+encodeURIComponent(item.key)),'primary'),
+   action('Verwerfen',async()=>{if(await approve('Training verwerfen','Nur den lokalen Spielstand dieses Trainings löschen?')){sessionStorage.removeItem(item.key);await loadTraining()}},'subtle'));resume.append(x);
+ }
+ if(!resume.children.length)resume.append(el('p','Keine begonnenen Trainingsspiele.','helper'));
+ if(!past.children.length)past.append(el('p','Noch keine abgeschlossenen freien X01-Spiele.','helper'));
  const host=$('trainingList');clear(host);const data=await api('/competitions');
  for(const c of data.filter(x=>x.kind==='training_tournament'&&(amAdmin()||x.created_by===user.id)))host.append(tile(c.title,c.players+' Teilnehmer · '+c.status,()=>openCompetition(c.id)));
  if(!host.children.length)host.append(el('p','Du hast noch kein Trainingsturnier erstellt.'));
@@ -1054,14 +1106,14 @@ async function openCompetition(id){
   const content=el('div',undefined,'competition-content');
   host.append(tabs,content);
   async function view(tab){competitionTab=tab;clear(content);for(const b of tabs.children)b.classList.toggle('selected',b.dataset.tab===tab);
-    try{if(tab==='table')await showTables(content);if(tab==='schedule')showSchedule(content);if(tab==='participants')showParticipants(content);if(tab==='records')showRecords(content);if(tab==='rules')showLadderRules(content);if(tab==='management')showManagement(content);if(tab==='placements')await showPlacements(content);if(tab==='bracket')showBracket(content)}
+    try{if(tab==='table')await showTables(content);if(tab==='schedule')showSchedule(content);if(tab==='participants')showParticipants(content);if(tab==='records')await showRecords(content);if(tab==='rules')showLadderRules(content);if(tab==='management')showManagement(content);if(tab==='placements')await showPlacements(content);if(tab==='bracket')showBracket(content)}
     catch(e){content.append(el('p',e.message,'error'))}
   }
   const hasTable=c.kind==='ladder'||(selected.phases||[]).some(p=>p.kind==='groups'||p.kind==='league');
   for(const [tab,name] of [...(hasTable?[['table',c.kind==='ladder'?'ELO-Rangliste':'Tabellen']]:[]),['schedule','Spielplan'],['participants','Teilnehmer'],['records','Bestleistungen & Statistik'],...(c.kind==='ladder'?[['rules','Regelwerk']]:[]),...((selected.phases||[]).some(p=>p.kind==='knockout')||(c.rules?.follow&&['single_ko','double_ko'].includes(c.rules?.follow_format))?[['bracket','Turnierbaum']]:[]),...(['finished','archived'].includes(c.status)&&c.kind!=='ladder'?[['placements','Platzierungen']]:[]),...((amAdmin()||trainingOwner())?[['management','Verwaltung']]:[])]){
     const b=action(name,()=>view(tab));b.dataset.tab=tab;tabs.append(b);
   }
-  const names=new Map(selected.entries.map(e=>[e.player_id,e.display_name]));
+  const names=new Map(players.map(p=>[p.id,p.display_name]));for(const e of selected.entries)names.set(e.player_id,e.display_name);
   function showBracket(box){
     const phases=(selected.phases||[]).filter(p=>p.kind==='knockout');
     const pending=c.rules?.follow&&['single_ko','double_ko'].includes(c.rules?.follow_format);
@@ -1187,7 +1239,7 @@ async function openCompetition(id){
           col.append(el('h4',label,'sting-bracket-round-title'));
           ms.forEach((m,index)=>{
             const top=50+(index+.5)*((height-90)/ms.length)-35;
-            const card=el('button',undefined,'sting-bracket-card '+(m.status==='finished'?'completed':m.status==='running'?'live':'open'));card.type='button';card.style.top=top+'px';card.dataset.matchId=String(m.id);card.title=rules.bracket_released===false?'Auslosung noch nicht freigegeben':'Begegnung öffnen';card.onclick=()=>{if(rules.bracket_released===false){notice('K.O.-Baum ist noch nicht freigegeben.',true);return}openScorer(m.id)};card.setAttribute('aria-label','Begegnung '+(namesMap.get(String(m.player1_id))||'Offen')+' gegen '+(namesMap.get(String(m.player2_id))||'Offen'));
+            const card=el('button',undefined,'sting-bracket-card '+(m.status==='finished'?'completed':m.status==='running'?'live':'open'));card.type='button';card.style.top=top+'px';card.dataset.matchId=String(m.id);card.title=rules.bracket_released===false?'Auslosung noch nicht freigegeben':'Begegnung öffnen';card.onclick=()=>{if(rules.bracket_released===false){notice('K.O.-Baum ist noch nicht freigegeben.',true);return}if(m.status==='finished')openMatchReport(m.id,id);else openScorer(m.id,id)};card.setAttribute('aria-label','Begegnung '+(namesMap.get(String(m.player1_id))||'Offen')+' gegen '+(namesMap.get(String(m.player2_id))||'Offen'));
             const [v1,v2]=scoreOf(m);const winner=won(m);
             [[m.player1_id,v1],[m.player2_id,v2]].forEach(([pid,value])=>{const row=el('div',undefined,'sting-bracket-player'+(winner===String(pid)?' winner':''));row.append(el('span',namesMap.get(String(pid))||'Noch offen'),el('strong',m.status==='finished'?String(value??0):'–'));card.append(row)});
             const meta=el('div',undefined,'sting-bracket-meta');meta.append(el('span',m.status==='finished'?'Beendet':m.status==='running'?'Live':'Offen'),el('span','Spiel öffnen ›'));card.append(meta);col.append(card);nodeMap.set(String(m.id),{card,m,colIndex});
@@ -1244,7 +1296,7 @@ async function openCompetition(id){
           x.append(el('span',(m.finished_at?new Date(m.finished_at).toLocaleDateString('de-DE'):'Ohne Datum')+' · '+m.opponent),
            el('b',m.result+' · '+m.score),el('strong',m.elo_change===null?'ELO noch nicht berechnet':signed(Number(m.elo_change).toFixed(1))+' ELO'),
            el('small',m.elo_before===null?'Kein ELO-Datensatz':'ELO '+Number(m.elo_before).toFixed(1)+' → '+Number(m.elo_after).toFixed(1)+' · Gegner vor Spiel: '+(m.opponent_elo??'–')));
-          history.append(x)
+          x.append(action('Matchstatistik',()=>openMatchReport(m.id,id),'subtle'));history.append(x)
         }
        }catch(e){history.append(el('p',e.message,'error'))}
        history.scrollIntoView({block:'nearest',behavior:'smooth'});
@@ -1442,7 +1494,8 @@ async function openCompetition(id){
         const actions=el('div',undefined,'fixture-actions');const result=el('td');result.append(el('span',score,'fixture-status '+m.status));line.append(result);
         if(m.source==='forfeit')actions.append(el('small','Wertung'));
         else if(m.source==='legacy')actions.append(el('small','Altbestand'));
-        else if(m.status==='finished'||amAdmin()||user.role==='tournament'||[m.player1_id,m.player2_id].includes(user.player_id))actions.append(action(m.status==='finished'?'Spiel ansehen':'Scorer',()=>openScorer(m.id),'primary'));
+        if(m.status==='finished')actions.append(action('Matchstatistik',()=>openMatchReport(m.id,id),'primary'));
+        else if(['running','open'].includes(m.status)&&(amAdmin()||user.role==='tournament'||[m.player1_id,m.player2_id].includes(user.player_id)))actions.append(action(m.status==='running'?'Fortsetzen':'Scorer',()=>openScorer(m.id,id),'primary'));
         if((amAdmin()||trainingOwner())&&['running','cancelled'].includes(m.status))actions.append(action('Auf OPEN zurücksetzen',async()=>{
           const data=await configure('Begegnung zurücksetzen',[
             {name:'reason',label:'Grund (Audit-Protokoll)',value:'Testspiel neu starten',required:true},
@@ -1450,16 +1503,16 @@ async function openCompetition(id){
           if(!data||data.confirmation!=='yes')return;
           try{await api('/matches/'+m.id+'/reset',{reason:data.reason,confirm:'ZURUECKSETZEN'});await openCompetition(id);notice('Begegnung ist wieder OPEN.')}catch(e){notice(e.message,true)}
         },'danger'));
-        if(m.status==='running'&&(amAdmin()||user.role==='tournament'||trainingOwner()||[m.player1_id,m.player2_id].includes(user.player_id))){
+        if(c.kind!=='ladder'&&m.status==='running'&&(amAdmin()||user.role==='tournament'||trainingOwner()||[m.player1_id,m.player2_id].includes(user.player_id))){
           actions.append(action('Spiel abbrechen',async()=>{
             if(!await approve('Laufendes Spiel abbrechen','Alle bisherigen Aufnahmen verwerfen und diese Begegnung wieder auf OFFEN setzen?'))return;
             try{await api('/matches/'+m.id+'/abort',{mode:'reset',confirm:'ABBRECHEN',reason:'Versehendlich gestartet'});await openCompetition(id);notice('Spiel abgebrochen – Status wieder OFFEN.')}catch(e){notice(e.message,true)}
           },'subtle'));
         }
-        if(amAdmin()&&['open','running'].includes(m.status)){
+        if(['open','running'].includes(m.status)&&(amAdmin()||c.kind==='ladder'&&(user.role==='tournament'||[m.player1_id,m.player2_id].includes(user.player_id)))){
           actions.append(action('Begegnung absagen',async()=>{
             if(!await approve('Begegnung absagen','Begegnung auf ABGESAGT setzen? Noch nicht abgeschlossene Aufnahmen werden gelöscht; das Spiel zählt nicht für ELO und Tabellen.'))return;
-            try{await api('/matches/'+m.id+'/abort',{mode:'cancel',confirm:'ABBRECHEN',reason:'Durch Administrator abgesagt'});await openCompetition(id);notice('Begegnung abgesagt.')}catch(e){notice(e.message,true)}
+            try{await api('/matches/'+m.id+'/abort',{mode:'cancel',confirm:'ABBRECHEN',reason:'Im Spielplan abgesagt'});await openCompetition(id);notice('Begegnung abgesagt.')}catch(e){notice(e.message,true)}
           },'danger'));
         }
         if(user.role==='admin'&&m.status==='finished'&&m.legs1===m.legs2&&selected.phases.some(ph=>ph.id===m.phase_id&&ph.kind==='knockout')){
@@ -1493,6 +1546,33 @@ async function openCompetition(id){
     function draw(){const per=window.innerHeight<800?6:window.innerHeight<950?9:12;makeTable(holder,['#','Teilnehmer','Status'],entries.slice(page*per,(page+1)*per),(e,i)=>{const tr=el('tr');tr.append(el('td',String(page*per+i+1)));const name=el('td');name.append(participantName(e.player_id,e.display_name));tr.append(name,el('td',e.status==='withdrawn'?'Ausgetreten':'Aktiv'));return tr;});compactPager(pager,entries.length,page,n=>{page=n;draw()},per)}draw();
   }
   function showLadderAdmin(box){
+    if(c.status==='active'&&!c.rules?.final_competition_id){
+      const mergeCard=el('article',undefined,'manage-card');
+      mergeCard.append(el('h3','Doppelte Ladder-Profile zusammenführen'),el('p','Nur diese Saison wird geändert. ELO wird aus allen gewerteten Spielen chronologisch neu berechnet. Konten und andere Wettbewerbe bleiben unverändert.','helper'));
+      mergeCard.append(action('Profile zusammenführen',async()=>{
+        const people=selected.entries.filter(e=>e.status==='active');
+        const options=people.map(e=>{const p=players.find(p=>p.id===e.player_id);return [e.player_id,e.display_name+(p?.username?' · Login: '+p.username:'')]});
+        if(options.length<2)return notice('Mindestens zwei Teilnehmer benötigt.',true);
+        const jens=people.find(e=>e.display_name.toLocaleLowerCase('de')==='jens wilkens');
+        const korsar=people.find(e=>e.display_name.toLocaleLowerCase('de')==='korsar');
+        const target=[jens,korsar].find(e=>e?.player_id===user.player_id)||jens;
+        const source=target===korsar?jens:korsar;
+        const d=await configure('Ladder-Profile zusammenführen',[
+          {name:'source',label:'Doppeltes Profil (wird aus dieser Ladder entfernt)',type:'select',options:[['','Auswählen'],...options],value:source?.player_id||'',required:true},
+          {name:'target',label:'Verbleibendes Profil (möglichst mit deinem Login)',type:'select',options:[['','Auswählen'],...options],value:target?.player_id||'',required:true}
+        ],'Zusammenführung prüfen');
+        if(!d)return;if(d.source===d.target)return notice('Zwei unterschiedliche Profile wählen.',true);
+        try{
+          const url='/competitions/'+id+'/merge-ladder-profiles';
+          const result=await api(url,d);
+          if(result.blockers?.length)return notice('Zusammenführung gesperrt: '+result.blockers.join(' / '),true);
+          const warn=result.source_login?' Das Quell-Login bleibt bestehen, kann aber nicht mehr unter diesem Profil in der Ladder spielen.':'';
+          if(!await approve('Zusammenführung bestätigen',result.source+' → '+result.target+'. '+result.affected_matches+' Begegnungen werden umgehängt, '+result.replayed_matches+' Ergebnisse für ALLE ELO-Werte neu berechnet.'+warn+' Bitte zuvor Neon-Sicherung erstellen. Fortfahren?'))return;
+          const done=await api(url,{...d,confirm:'LADDER ZUSAMMENFÜHREN'});
+          await openCompetition(id);notice(done.source+' wurde mit '+done.target+' zusammengeführt. '+done.replayed_matches+' ELO-Ergebnisse neu berechnet.');
+        }catch(e){notice(e.message,true)}
+      },'danger'));box.append(mergeCard);
+    }
     box.append(el('p','Ladder-Verwaltung · Freie Matchvereinbarung, ELO und Finalqualifikation. Keine künstlichen Gruppen für die Vorrunde.','helper'));
     const q=c.rules||{},panel=el('article',undefined,'manage-card');panel.append(el('h3','Qualifikation fürs Finale'));
     const current=el('p',`Mindestspiele: ${q.min_games??5} · Verschiedene Gegner: ${q.min_opponents??3} · Finalplätze: ${q.finalists??8} · Rematch: 7 Tage`,'helper');panel.append(current);
@@ -1738,9 +1818,13 @@ function renderTable(headers,rows,emphasize=false){
  t.append(tbody);outer.append(t);return outer;
 }
 
-async function openScorer(id){
+function openMatchReport(id,cid,free=false){
+ const params=new URLSearchParams({match:id,report:'1'});if(cid)params.set('competition',cid);if(free)params.set('free','1');
+ openGameWindow('/dart/v2/spiel/?'+params);
+}
+async function openScorer(id,cid=selected?.competition?.id){
  if(previewId){notice('Die Spieleransicht ist schreibgeschützt.',true);return}
- openGameWindow('/dart/v2/spiel/?match='+encodeURIComponent(id)+'&competition='+encodeURIComponent(selected?.competition?.id||''),id);
+ openGameWindow('/dart/v2/spiel/?match='+encodeURIComponent(id)+'&competition='+encodeURIComponent(cid||''));
 }
 function drawScore(){if(!playing)return;const s=playing.state||{},names=s.names||[playing.player1,playing.player2],rest=s.remaining||[501,501];$('playerOne').textContent=names[0];$('playerTwo').textContent=names[1];$('remainOne').textContent=rest[0];$('remainTwo').textContent=rest[1];$('resultOne').textContent='Legs '+(s.legs?.[0]??playing.legs1??0)+(s.rules?.mode==='sets'?' · Sets '+(s.sets?.[0]??0):'');$('resultTwo').textContent='Legs '+(s.legs?.[1]??playing.legs2??0)+(s.rules?.mode==='sets'?' · Sets '+(s.sets?.[1]??0):'');for(let i=0;i<2;i++)document.querySelectorAll('.scorecard')[i].classList.toggle('current',s.current===i&&!s.done);$('toThrow').textContent=s.done?'Spiel beendet':names[s.current??0]+' wirft';$('throwForm').hidden=s.done||playing.status==='finished'||!playing.can_score;$('scoreStatus').textContent='Version '+playing.state_version;const host=$('visits');clear(host);for(const v of (s.visits||[]).slice().reverse())host.append(el('p',names[v.player]+': '+v.score+' / '+v.darts+' Darts'+(v.checkout?' · Checkout':'')+(v.bust?' · Bust':'')))}
 $('throwForm').onsubmit=async e=>{e.preventDefault();const d=formData(e.target);try{const r=await api('/matches/'+playing.id+'/throw',{points:Number(d.points),darts:Number(d.darts),checkout:!!d.checkout,bullfinish:!!d.bullfinish,version:playing.state_version});playing.state=r.state;playing.state_version=r.version;e.target.reset();e.target.elements.darts.value=3;drawScore()}catch(err){notice(err.message,true)}};

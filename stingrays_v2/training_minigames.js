@@ -85,9 +85,15 @@ function throwDart(s,op,target){
  }else throw Error('Trainingsmodus unbekannt');
  record(s,op,target,label);s.dart++;if(s.kind!=='minigolf'&&s.dart===3){s.dart=0;s.turn=1-s.turn}return s;
 }
-async function mount({host,kind,settings,ids,names,save,loadScores}){
+function resumable(owner){
+ const result=[];const prefix='stingrays-mini-v2-account-'+String(owner)+'-';
+ try{for(let i=0;i<sessionStorage.length;i++){const key=sessionStorage.key(i);if(!key?.startsWith(prefix))continue;try{const cached=JSON.parse(sessionStorage.getItem(key));if(cached?.state?.kind&&Array.isArray(cached.state.names)&&Array.isArray(cached.state.ids)&&!cached.saved)result.push({key,state:cached.state})}catch{}}}catch{}
+ return result;
+}
+async function mount({host,kind,settings,ids,names,save,loadScores,owner,resumeKey}){
  let state=ready(kind,settings,names,ids),history=[],saved=false,saving=false,selection=0;
- const key='stingrays-mini-v2-'+kind+'-'+ids.join('-');let sessionId=typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():String(Date.now())+'-'+Math.random().toString(36).slice(2);
+ let sessionId=typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():String(Date.now())+'-'+Math.random().toString(36).slice(2);
+ const key=resumeKey||'stingrays-mini-v2-account-'+String(owner)+'-'+sessionId;
  try{const cached=JSON.parse(sessionStorage.getItem(key)||'null');if(cached?.state?.kind===kind&&!cached.saved&&cached.state.ids.join(',')===ids.join(',')&&JSON.stringify(cached.state.settings)===JSON.stringify(settings)){state=cached.state;history=cached.history||[];sessionId=cached.sessionId||sessionId;saved=!!cached.saved}}catch{}
  const notice=NODE('p',undefined,'mini-save');let topScores=[];
  if(loadScores&&kind==='minigolf')try{topScores=await loadScores('minigolf')}catch{topScores=[]}
@@ -132,7 +138,7 @@ async function mount({host,kind,settings,ids,names,save,loadScores}){
   if(state.done)footer.append(NODE('strong',state.winner===-2?'Unentschieden':ids.length===1?'Training abgeschlossen':names[state.winner]+' gewinnt','mini-winner'));
   footer.append(notice);host.append(footer);const hist=NODE('div',undefined,'mini-log');hist.append(NODE('h3','Letzte Würfe / Aufnahmen'));for(const v of state.throws.slice(-9).reverse())hist.append(NODE('p',names[v.player]+' · '+v.label));host.append(hist);
  }
- render();if(state.done)persist();return {state:()=>state,throwDart:perform};
+ cache();render();if(state.done)persist();return {state:()=>state,throwDart:perform};
 }
-window.StingrayMiniGames={mount,engine:{ready,throwDart,win,validRange,DOUBLE_CHECKS,SINGLE_CHECKS},games:GAMES};
+window.StingrayMiniGames={mount,resumable,engine:{ready,throwDart,win,validRange,DOUBLE_CHECKS,SINGLE_CHECKS},games:GAMES};
 })();
