@@ -37,3 +37,13 @@ test('same specials are grouped, ascending low darts',()=>{
  assert.equal(stats.group([18,17,18,16,17],true),'1×16 · 2×17 · 2×18');
  assert.equal(stats.group([141,141,120]),'2×141 · 1×120');
 });
+
+test('double attempt question only in legal close range and optionally disabled',()=>{
+ const {shouldAskDoubleAttempts}=require('../stingrays_v2/match_statistics.js');
+ assert.equal(shouldAskDoubleAttempts(170,{double_out:true},[3]),false);
+ assert.equal(shouldAskDoubleAttempts(51,{double_out:true},[2,3]),false);
+ assert.equal(shouldAskDoubleAttempts(50,{double_out:true},[1,2,3]),true);
+ assert.equal(shouldAskDoubleAttempts(40,{double_out:true},[1,2,3],false),false);
+ assert.equal(shouldAskDoubleAttempts(40,{double_out:false},[1,2,3]),false);
+ assert.equal(shouldAskDoubleAttempts(40,{double_out:true},[]),false);
+});
