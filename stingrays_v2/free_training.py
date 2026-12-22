@@ -30,8 +30,10 @@ async def create(req):
         Rules(**configured)
     except (ValueError,TypeError,KeyError) as exc:raise web.HTTPBadRequest(text=str(exc))
     async with pool(req).acquire() as db:
-        if not await db.fetchval('SELECT EXISTS(SELECT 1 FROM stingrays_app.players WHERE id=$1 AND is_active)',other):
-            raise web.HTTPBadRequest(text='Gegnerprofil nicht vorhanden')
+      async with db.transaction():
+        for pid in sorted((own,other)):
+            if not await db.fetchval('SELECT is_active FROM stingrays_app.players WHERE id=$1 FOR SHARE',pid):
+                raise web.HTTPBadRequest(text='Spielerprofil nicht vorhanden oder inaktiv')
         record=await db.fetchrow('''INSERT INTO stingrays_app.free_x01_matches
             (created_by,player1_id,player2_id,rules) VALUES($1,$2,$3,$4::jsonb) RETURNING id''',a['id'],own,other,json.dumps(configured))
     return response({'id':record['id']},201)

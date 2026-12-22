@@ -499,3 +499,19 @@ main>#login:not([hidden]),main>#setup:not([hidden]),main>#changePassword:not([hi
 #resumeTrainingList,#completedTrainingList{margin-bottom:20px;max-height:430px;overflow:auto}
 body.standalone-training #trainingTabs,body.standalone-training #trainingPaneGames,body.standalone-training #trainingPaneTournaments{display:none!important}
 @media(max-width:580px){.dash-match>div{flex-basis:100%}.dash-match button{flex:1 1 120px}.ladder-history-match>button{justify-self:stretch}}
+
+/* Compact ladder match history: one row per match, with horizontal scroll on narrow tablets. */
+.ladder-history-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:12px 0 8px}
+.ladder-history-heading h3{margin:0}.ladder-history-heading button{margin:0;min-height:32px}
+.ladder-history-table-wrap{overflow-x:auto;max-width:100%}
+.competition-content .ladder-history-table{min-width:690px!important;font-variant-numeric:tabular-nums}
+.ladder-history-table td,.ladder-history-table th{padding:7px 10px!important;white-space:nowrap;vertical-align:middle}
+.ladder-history-table td:nth-child(2){font-weight:600}.ladder-history-table td:not(:nth-child(2)):not(:first-child),.ladder-history-table th:not(:nth-child(2)):not(:first-child){text-align:center}
+.ladder-history-table tbody tr:nth-child(even){background:rgba(255,255,255,.035)}
+.ladder-history-table td:last-child button{min-height:30px;padding:4px 10px;font-size:12px;white-space:nowrap;margin:0}
+.history-result{display:inline-flex;align-items:center;justify-content:center;min-width:22px;border-radius:4px;margin-right:8px;font-size:11px;font-weight:800;padding:3px 4px;background:#3e3d3a;color:#ddd}
+.history-result.win{background:#234d37;color:#a6e8ac}.history-result.loss{background:#5b2b32;color:#ffc0c0}.history-result.draw{background:#544b33;color:#ffe29e}
+.history-elo{font-weight:800}.history-elo.win{color:#8fdb9a}.history-elo.loss{color:#f18a8a}
+.member-list-top{flex-wrap:wrap;justify-content:flex-start}.member-list-top select{width:auto;min-height:38px;margin:0}.member-list-top #memberCount{margin-left:auto}
+.membership-status{display:block;color:#b8ad96;font-size:11px;margin:3px 0 0 8px}.membership-status.former{color:#f1b3a5}
+@media(max-width:600px){.member-list-top #memberCount{margin-left:0}.member-list-top select{flex:1}.member-list-top input{flex:1 1 190px}.ladder-history-table td,.ladder-history-table th{padding:6px 8px!important}}

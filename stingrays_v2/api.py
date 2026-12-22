@@ -329,18 +329,92 @@ async def members(req):
           ORDER BY p.display_name''')
     return response(list(map(dict,rows)))
 
+async def active_ladders_for_membership(db):
+    # Serialized with ladder creation, merge and finalization. A merged alias
+    # must never be automatically enrolled again in the same season.
+    return await db.fetch(f"""SELECT id,rules FROM {SCHEMA}.competitions
+        WHERE kind='ladder' AND status='active' AND deleted_at IS NULL
+        ORDER BY id FOR UPDATE""")
+
+async def enroll_member_in_ladders(db,pid,ladders):
+    enrolled=0
+    for c in ladders:
+        rules=as_json(c['rules'])
+        if rules.get('final_competition_id') or str(pid) in (rules.get('merged_ladder_profiles') or {}):continue
+        await db.execute(f"""INSERT INTO {SCHEMA}.entries(competition_id,player_id,status)
+            VALUES($1,$2,'active') ON CONFLICT(competition_id,player_id)
+            DO UPDATE SET status='active'""",c['id'],pid)
+        await db.execute(f"""INSERT INTO {SCHEMA}.ladder_ratings(competition_id,player_id)
+            VALUES($1,$2) ON CONFLICT DO NOTHING""",c['id'],pid)
+        enrolled+=1
+    return enrolled
+
 async def create_member(req):
     a=await actor(req,'admin');d=await body(req)
     name=str(d.get('display_name','')).strip();legacy=str(d.get('legacy_profile_id','')).strip() or None
-    if not name or len(name)>120:raise web.HTTPBadRequest(text='Spielername erforderlich')
+    if not name or len(name)>120:raise web.HTTPBadRequest(text='Spielername erforderlich (maximal 120 Zeichen)')
+    member=d.get('is_member',True)
+    if not isinstance(member,bool):raise web.HTTPBadRequest(text='Ungültiger Mitgliedsstatus')
     async with pool(req).acquire() as db:
+      async with db.transaction():
+        await db.execute('SELECT pg_advisory_xact_lock(778191924)')
+        ladders=await active_ladders_for_membership(db) if member else []
+        if await db.fetchval(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.players WHERE lower(display_name)=lower($1))",name):
+            raise web.HTTPConflict(text='Ein Profil mit diesem Namen existiert bereits. Bitte vorhandenes Profil prüfen oder reaktivieren.')
         try:
-            p=await db.fetchrow(f'''INSERT INTO {SCHEMA}.players(display_name,legacy_profile_id,is_member,is_active)
-             VALUES($1,$2,$3,true) RETURNING *''',name,legacy,bool(d.get('is_member',True)))
+            p=await db.fetchrow(f"""INSERT INTO {SCHEMA}.players(display_name,legacy_profile_id,is_member,is_active)
+             VALUES($1,$2,$3,true) RETURNING *""",name,legacy,member)
         except Exception as exc:
             if getattr(exc,'sqlstate',None)=='23505':raise web.HTTPConflict(text='Profil-ID bereits vorhanden')
             raise
-    return response(dict(p),201)
+        enrolled=await enroll_member_in_ladders(db,p['id'],ladders)
+        await db.execute(f"""INSERT INTO {SCHEMA}.audit_log(actor_id,action,target_type,target_id,details)
+            VALUES($1,'create_member','player',$2,$3::jsonb)""",a['id'],str(p['id']),json.dumps({'name':name,'ladders':enrolled}))
+    return response({**dict(p),'enrolled_ladders':enrolled},201)
+
+async def change_member_status(req):
+    a=await actor(req,'admin');d=await body(req);pid=uid(req.match_info['pid'])
+    active=d.get('is_active')
+    if not isinstance(active,bool) or d.get('confirm')!='MITGLIEDSSTATUS':raise web.HTTPBadRequest(text='Mitgliedsstatus und Bestätigung erforderlich')
+    if not active and pid==a['player_id']:raise web.HTTPConflict(text='Eigenes Administratorkonto nicht deaktivieren')
+    async with pool(req).acquire() as db:
+      async with db.transaction():
+        await db.execute('SELECT pg_advisory_xact_lock(778191924)')
+        ladders=await active_ladders_for_membership(db)
+        player=await db.fetchrow(f"SELECT display_name,is_active,is_member FROM {SCHEMA}.players WHERE id=$1 FOR UPDATE",pid)
+        if not player:raise web.HTTPNotFound(text='Mitglied nicht gefunden')
+        if bool(player['is_active'])==active and bool(player['is_member'])==active:
+            return response({'ok':True,'unchanged':True,'is_active':active,'enrolled_ladders':0})
+        account=await db.fetchrow(f"SELECT id,role,is_enabled FROM {SCHEMA}.accounts WHERE player_id=$1 FOR UPDATE",pid)
+        cancelled_training=0
+        if not active:
+            if account and account['id']==a['id']:raise web.HTTPConflict(text='Eigenes Administratorkonto nicht deaktivieren')
+            if account and account['role']=='admin' and account['is_enabled'] and not await db.fetchval(f"SELECT count(*) FROM {SCHEMA}.accounts WHERE role='admin' AND is_enabled AND id<>$1",account['id']):
+                raise web.HTTPConflict(text='Letzten Administrator nicht deaktivieren')
+            pending=await db.fetchval(f"""SELECT count(*) FROM {SCHEMA}.matches m
+                JOIN {SCHEMA}.competitions c ON c.id=m.competition_id
+                WHERE c.deleted_at IS NULL AND (m.player1_id=$1 OR m.player2_id=$1)
+                  AND (m.status='running' OR (c.kind='ladder' AND c.status='active' AND m.status='open'))""",pid)
+            if pending:raise web.HTTPConflict(text='Bitte zuerst alle offenen Ladder-Begegnungen und laufenden Wettbewerbsspiele dieses Mitglieds beenden oder absagen.')
+            cancelled_training=len(await db.fetch(f"""UPDATE {SCHEMA}.free_x01_matches SET status='cancelled',state_version=state_version+1,finished_at=NULL
+                WHERE status IN ('open','running') AND (player1_id=$1 OR player2_id=$1) RETURNING id""",pid))
+            # Keep all old entries, results, scoring visits and ELO. Only remove
+            # active season eligibility and revoke access; regular league/cup
+            # fixtures are left untouched for the administrator to resolve.
+            for c in ladders:
+                if not as_json(c['rules']).get('final_competition_id'):
+                    await db.execute(f"UPDATE {SCHEMA}.entries SET status='withdrawn' WHERE competition_id=$1 AND player_id=$2 AND status='active'",c['id'],pid)
+            if account:
+                await db.execute(f'UPDATE {SCHEMA}.accounts SET is_enabled=false WHERE id=$1',account['id'])
+                await db.execute(f'UPDATE {SCHEMA}.sessions SET revoked_at=now() WHERE account_id=$1 AND revoked_at IS NULL',account['id'])
+        await db.execute(f'UPDATE {SCHEMA}.players SET is_active=$2,is_member=$2 WHERE id=$1',pid,active)
+        enrolled=await enroll_member_in_ladders(db,pid,ladders) if active else 0
+        open_fixtures=await db.fetchval(f"""SELECT count(*) FROM {SCHEMA}.matches m JOIN {SCHEMA}.competitions c ON c.id=m.competition_id
+            WHERE c.deleted_at IS NULL AND c.kind<>'ladder' AND c.status IN ('draft','active') AND m.status='open'
+              AND (m.player1_id=$1 OR m.player2_id=$1)""",pid) if not active else 0
+        await db.execute(f"""INSERT INTO {SCHEMA}.audit_log(actor_id,action,target_type,target_id,details)
+          VALUES($1,$2,'player',$3,$4::jsonb)""",a['id'],'reactivate_member' if active else 'deactivate_member',str(pid),json.dumps({'name':player['display_name'],'open_fixtures':open_fixtures,'enrolled_ladders':enrolled,'cancelled_training':cancelled_training}))
+    return response({'ok':True,'is_active':active,'enrolled_ladders':enrolled,'open_fixtures':open_fixtures,'cancelled_training':cancelled_training,'account_remains_disabled':bool(active and account and not account['is_enabled'])})
 
 async def create_account(req):
     a=await actor(req,'admin');d=await body(req)
@@ -352,6 +426,10 @@ async def create_account(req):
     except ValueError as e:raise web.HTTPBadRequest(text=str(e))
     pid=uid(d['player_id']) if d.get('player_id') else None
     async with pool(req).acquire() as db:
+      async with db.transaction():
+        await db.execute('SELECT pg_advisory_xact_lock(778191924)')
+        if pid and not await db.fetchval(f'SELECT EXISTS(SELECT 1 FROM {SCHEMA}.players WHERE id=$1 AND is_active)',pid):
+            raise web.HTTPConflict(text='Bitte Mitglied zuerst reaktivieren')
         try:
             target=await db.fetchval(f'''INSERT INTO {SCHEMA}.accounts(player_id,username,password_hash,role,must_change_password,is_enabled)
               VALUES($1,$2,$3,$4,true,true) RETURNING id''',pid,name,pw,role)
@@ -372,6 +450,8 @@ async def reset_account(req):
             await db.execute('SELECT pg_advisory_xact_lock(778191924)')
             old=await db.fetchrow(f'SELECT username,role,is_enabled FROM {SCHEMA}.accounts WHERE id=$1 FOR UPDATE',target)
             if not old:raise web.HTTPNotFound(text='Konto nicht gefunden')
+            if enabled and await db.fetchval(f'''SELECT EXISTS(SELECT 1 FROM {SCHEMA}.accounts a JOIN {SCHEMA}.players p ON p.id=a.player_id WHERE a.id=$1 AND NOT p.is_active)''',target):
+                raise web.HTTPConflict(text='Bitte Mitglied zuerst reaktivieren')
             if old['role']=='admin' and old['is_enabled'] and not enabled:
                 others=await db.fetchval(f"SELECT count(*) FROM {SCHEMA}.accounts WHERE role='admin' AND is_enabled=true AND id<>$1",target)
                 if not others:raise web.HTTPConflict(text='Letzten Administrator nicht deaktivieren')
@@ -559,6 +639,7 @@ async def create_competition(req):
             rules[key]=value
     async with pool(req).acquire() as db:
         async with db.transaction():
+            if kind=='ladder':await db.execute('SELECT pg_advisory_xact_lock(778191924)')
             c=await db.fetchrow(f'''INSERT INTO {SCHEMA}.competitions(title,kind,status,starts_at,ends_at,rules,created_by)
                 VALUES($1,$2,$7,$3,$4,$5::jsonb,$6) RETURNING id,title,kind,status''',
                 title,kind,start,end,json.dumps(rules),a['id'],'active' if kind in ('ladder','training_tournament') else 'draft')
@@ -615,8 +696,11 @@ async def add_entries(req):
         async with db.transaction():
             await require_manager(db,a,cid)
             for pid in ids:
+                pid=uid(pid)
+                if not await db.fetchval(f'SELECT is_active FROM {SCHEMA}.players WHERE id=$1 FOR SHARE',pid):
+                    raise web.HTTPBadRequest(text='Inaktives oder unbekanntes Spielerprofil')
                 await db.execute(f'''INSERT INTO {SCHEMA}.entries(competition_id,player_id)
-                    VALUES($1,$2) ON CONFLICT(competition_id,player_id) DO NOTHING''',cid,uid(pid))
+                    VALUES($1,$2) ON CONFLICT(competition_id,player_id) DO NOTHING''',cid,pid)
     return response({'added':len(ids)})
 
 async def create_phase(req):
@@ -703,7 +787,9 @@ async def create_match(req):
             if c['starts_at'] and now<c['starts_at'] or c['ends_at'] and now>=c['ends_at']:
                 raise web.HTTPConflict(text='Außerhalb des Ladder-Zeitraums')
             if a['role']=='member' and a['player_id'] not in ids:raise web.HTTPForbidden(text='Nicht deine Begegnung')
-        for pid in ids:
+        for pid in sorted(ids):
+            if not await db.fetchval(f'SELECT is_active FROM {SCHEMA}.players WHERE id=$1 FOR SHARE',pid):
+                raise web.HTTPBadRequest(text='Spielerprofil inaktiv')
             if not await db.fetchval(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.entries WHERE competition_id=$1 AND player_id=$2 AND status='active')",cid,pid):
                 raise web.HTTPBadRequest(text='Spieler nicht aktiv im Wettbewerb')
         phase=await db.fetchval(f'''SELECT id FROM {SCHEMA}.phases WHERE competition_id=$1 AND kind=$2 ORDER BY phase_order LIMIT 1''',cid,'ladder' if c['kind']=='ladder' else 'groups' if c['kind']=='training_tournament' else 'league')
@@ -751,7 +837,8 @@ async def standings(req):
             settings=await db.fetchval(f'SELECT rules FROM {SCHEMA}.competitions WHERE id=$1',cid)
             rows=await db.fetch(f'''SELECT r.*,p.display_name,round(100.0*r.wins/nullif(r.played,0),1) AS win_percent
                  FROM {SCHEMA}.ladder_ratings r JOIN {SCHEMA}.players p ON p.id=r.player_id
-                 WHERE r.competition_id=$1 AND r.played>0 ORDER BY r.elo DESC,r.played DESC,r.wins DESC,p.display_name''',cid)
+                 JOIN {SCHEMA}.entries e ON e.competition_id=r.competition_id AND e.player_id=r.player_id
+                 WHERE r.competition_id=$1 AND r.played>0 AND e.status='active' ORDER BY r.elo DESC,r.played DESC,r.wins DESC,p.display_name''',cid)
             competitors=await db.fetch(f'''SELECT player1_id,player2_id FROM {SCHEMA}.matches
                 WHERE competition_id=$1 AND status='finished' AND source='scorer' ''',cid)
             opponent_sets={}
@@ -948,6 +1035,8 @@ async def reset_match(req):
                 merged=as_json(comp['rules']).get('merged_ladder_profiles') or {}
                 if any(str(pid) in merged for pid in (m['player1_id'],m['player2_id'])):
                     raise web.HTTPConflict(text='Diese abgesagte Begegnung enthält ein zusammengeführtes Ladder-Profil')
+                if await db.fetchval(f"SELECT EXISTS(SELECT 1 FROM {SCHEMA}.entries WHERE competition_id=$1 AND player_id=ANY($2::uuid[]) AND status='withdrawn')",m['competition_id'],[m['player1_id'],m['player2_id']]):
+                    raise web.HTTPConflict(text='Ein Spieler ist aus dieser Ladder ausgeschieden')
         await db.execute(f'''DELETE FROM {SCHEMA}.throws WHERE match_id=$1''',mid)
         await db.execute(f'''DELETE FROM {SCHEMA}.match_legs WHERE match_id=$1''',mid)
         await db.execute(f'''DELETE FROM {SCHEMA}.match_sets WHERE match_id=$1''',mid)
@@ -1009,14 +1098,16 @@ async def start_match(req):
     device=str(d.get('device_id',''))[:100] or token_digest(req.cookies.get(COOKIE,''))[:18]
     async with pool(req).acquire() as db:
       async with db.transaction():
-        m=await db.fetchrow(f'''SELECT m.*,p1.display_name AS player1,p2.display_name AS player2,c.kind,c.status AS competition_status,c.ends_at
+        m=await db.fetchrow(f'''SELECT m.*,p1.display_name AS player1,p2.display_name AS player2,c.kind,c.status AS competition_status,c.ends_at,
+           p1.is_active AS player1_active,p2.is_active AS player2_active
            FROM {SCHEMA}.matches m JOIN {SCHEMA}.players p1 ON p1.id=m.player1_id
            JOIN {SCHEMA}.players p2 ON p2.id=m.player2_id JOIN {SCHEMA}.competitions c ON c.id=m.competition_id
-           WHERE m.id=$1 FOR UPDATE OF m''',mid)
+           WHERE m.id=$1 FOR UPDATE OF m FOR SHARE OF p1,p2''',mid)
         if not m:raise web.HTTPNotFound()
         if a['role']=='member' and a['player_id'] not in (m['player1_id'],m['player2_id']):
             raise web.HTTPForbidden(text='Nur eigene Begegnungen starten')
         if m['status'] not in ('open','running'):raise web.HTTPConflict(text='Begegnung nicht spielbar')
+        if not m.get('player1_active',True) or not m.get('player2_active',True):raise web.HTTPConflict(text='Ein Spielerprofil ist inaktiv. Bitte die Begegnung durch die Verwaltung klären.')
         if m['phase_id']:
             ph=await db.fetchrow(f'SELECT kind,rules FROM {SCHEMA}.phases WHERE id=$1',m['phase_id'])
             if ph and ph['kind']=='knockout' and as_json(ph['rules']).get('bracket_released') is False:
@@ -1494,7 +1585,8 @@ async def end_ladder(req):
         if existing:raise web.HTTPConflict(text='Finalturnier bereits erzeugt')
         rules=as_json(c['rules'])
         ratings=await db.fetch(f'''SELECT r.player_id,r.played,r.elo,r.wins FROM {SCHEMA}.ladder_ratings r
-            WHERE r.competition_id=$1 AND r.played>0 ORDER BY r.elo DESC,r.played DESC,r.wins DESC,r.player_id''',cid)
+            JOIN {SCHEMA}.entries e ON e.competition_id=r.competition_id AND e.player_id=r.player_id
+            WHERE r.competition_id=$1 AND r.played>0 AND e.status='active' ORDER BY r.elo DESC,r.played DESC,r.wins DESC,r.player_id''',cid)
         meetings=await db.fetch(f'''SELECT player1_id,player2_id FROM {SCHEMA}.matches
             WHERE competition_id=$1 AND status='finished' AND source='scorer' ''',cid)
         opponents={}
@@ -2169,9 +2261,11 @@ async def overview(req):
                   (m.status='finished' OR (m.status IN ('running','open') AND m.created_by=$2))
                 ORDER BY m.created_at DESC LIMIT 60''',viewed,a['id'])
             ladder=await db.fetch(f'''SELECT r.competition_id,c.title,r.elo,r.played,r.wins,r.draws,r.losses,
-                 CASE WHEN r.played>0 THEN (SELECT count(*)+1 FROM {SCHEMA}.ladder_ratings z
-                    WHERE z.competition_id=r.competition_id AND z.played>0 AND z.elo>r.elo) ELSE NULL END AS position
+                 CASE WHEN r.played>0 AND er.status='active' THEN (SELECT count(*)+1 FROM {SCHEMA}.ladder_ratings z
+                    JOIN {SCHEMA}.entries ez ON ez.competition_id=z.competition_id AND ez.player_id=z.player_id
+                    WHERE z.competition_id=r.competition_id AND z.played>0 AND z.elo>r.elo AND ez.status='active') ELSE NULL END AS position
                 FROM {SCHEMA}.ladder_ratings r JOIN {SCHEMA}.competitions c ON c.id=r.competition_id
+                JOIN {SCHEMA}.entries er ON er.competition_id=r.competition_id AND er.player_id=r.player_id
                 WHERE r.player_id=$1 AND c.kind='ladder' AND c.deleted_at IS NULL
                 ORDER BY CASE WHEN c.status='active' THEN 0 ELSE 1 END,c.created_at DESC LIMIT 5''',viewed)
     async with pool(req).acquire() as db:
@@ -2290,7 +2384,7 @@ def register_stingrays_v2(app):
       ('POST','/dart/v2/api/profile',save_profile_settings),('POST','/dart/v2/api/profile/avatar',save_avatar),
       ('POST','/dart/v2/api/profile/link',link_my_member_profile),('GET','/dart/v2/api/players/{pid}/avatar',player_avatar),
       ('GET','/dart/v2/api/players',members),
-      ('POST','/dart/v2/api/players',create_member),('POST','/dart/v2/api/accounts',create_account),
+      ('POST','/dart/v2/api/players',create_member),('POST','/dart/v2/api/players/{pid}/membership',change_member_status),('POST','/dart/v2/api/accounts',create_account),
       ('POST','/dart/v2/api/accounts/{aid}',reset_account),
       ('POST','/dart/v2/api/accounts/{aid}/role',update_account_role),
       ('POST','/dart/v2/api/profile/username',change_my_username),
@@ -2348,7 +2442,7 @@ def register_stingrays_v2(app):
       ('GET','/dart/v2/api/training/highscores',training_highscores),
     ]
     for method,path,handler in routes:app.router.add_route(method,path,handler)
-    print('[STINGRAYS V2] Scorer- & Ladder-Update 20261222 installed under /dart/v2/')
+    print('[STINGRAYS V2] Mitglieder- & Ladder-Historie-Update 20261222 installed under /dart/v2/')
 
 # The existing Google-Sheets League remains authoritative until an administrator
 # explicitly imports a checked copy. No old record is mutated by these routes.

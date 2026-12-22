@@ -318,27 +318,55 @@ async function newAccountForPlayer(player){
  catch(e){notice(e.message,true)}
 }
 let memberBand='AF',memberPage=0;
+async function createMemberFromList(){
+ if(!amAdmin())return;
+ const d=await configure('Neues Vereinsmitglied',[{name:'display_name',label:'Name / Anzeigename',required:true}],'Mitglied hinzufügen');
+ if(!d)return;
+ try{const r=await api('/players',{display_name:d.display_name});$('memberSearch').value='';$('memberStatusFilter').value='active';memberBand=bandOf(r.display_name);memberPage=0;await loadPlayers();
+  notice(r.display_name+' hinzugefügt. '+r.enrolled_ladders+' aktive Ladder-Saison(en). Über „Zugang erstellen“ kann ein Login vergeben werden.');}
+ catch(e){notice(e.message,true)}
+}
+async function changeMembership(p,active){
+ if(!amAdmin())return;
+ const title=active?'Mitglied wieder aufnehmen':'Vereinsaustritt erfassen';
+ const info=active?p.display_name+' wieder als aktives Vereinsmitglied aufnehmen? Die Ladder-Teilnahme wird wiederhergestellt. Ein gesperrter Login kann anschließend separat freigegeben werden.':
+  p.display_name+' als ausgeschieden markieren? Der Login wird gesperrt, bestehende Sitzungen beendet und die aktuelle Ladder-Teilnahme beendet. Alle abgeschlossenen Spiele, Statistiken und ELO-Verläufe bleiben erhalten. Nicht abgeschlossene freie X01-Trainings werden abgebrochen. Offene Ladder-Spiele und laufende Wettbewerbsspiele müssen vorab geklärt sein. Andere offene Wettbewerbsbegegnungen bleiben zur Entscheidung durch die Turnierleitung bestehen.';
+ if(!await approve(title,info))return;
+ try{const r=await api('/players/'+p.id+'/membership',{is_active:active,confirm:'MITGLIEDSSTATUS'});await loadPlayers();
+  const extra=active?(r.account_remains_disabled?' Der Zugang ist weiterhin gesperrt.':''):(r.open_fixtures?' '+r.open_fixtures+' offene League-/Cup-/Turnierbegegnung(en) bitte separat klären.':'')+(r.cancelled_training?' '+r.cancelled_training+' offene/laufende freie X01-Trainings abgebrochen.':'');
+  notice(p.display_name+(active?' wieder aufgenommen.':' als ausgeschieden markiert.')+extra);}
+ catch(e){notice(e.message,true)}
+}
 function renderPlayers(){
- const term=$('memberSearch').value.trim().toLocaleLowerCase('de'),all=players.filter(p=>p.display_name.toLocaleLowerCase('de').includes(term));
+ const term=$('memberSearch').value.trim().toLocaleLowerCase('de'),status=$('memberStatusFilter').value;
+ $('memberAdd').hidden=!amAdmin();
+ const all=players.filter(p=>p.display_name.toLocaleLowerCase('de').includes(term)&&(status==='all'||(status==='active'?p.is_active&&p.is_member:!p.is_active)));
  const available=letterBands.filter(([key])=>all.some(p=>bandOf(p.display_name)===key));
  if(!available.some(([key])=>key===memberBand))memberBand=available[0]?.[0]||'AF';
  makeTabs($('memberAlphabet'),available.map(([k,label])=>[k,label+' ('+all.filter(p=>bandOf(p.display_name)===k).length+')']),memberBand,key=>{memberBand=key;memberPage=0;renderPlayers()});
  const rows=all.filter(p=>bandOf(p.display_name)===memberBand).sort((a,b)=>a.display_name.localeCompare(b.display_name,'de'));
  const per=window.innerHeight<800?6:window.innerHeight<950?9:12,max=Math.max(1,Math.ceil(rows.length/per));memberPage=Math.min(memberPage,max-1);
  $('memberCount').textContent=all.length+' Profile · '+rows.length+' im Bereich';
+ if(!rows.length){clear($('membersList'));$('membersList').append(el('p','Keine passenden Profile.','empty'));clear($('memberPager'));return}
  makeTable($('membersList'),['Mitglied','Benutzername','Recht','Zugang','Aktionen'],rows.slice(memberPage*per,(memberPage+1)*per),(p)=>{
-  const tr=el('tr'),name=el('td');name.append(participantName(p.id,p.display_name));tr.append(name,el('td',p.username||'–'));
+  const tr=el('tr'),name=el('td');name.append(participantName(p.id,p.display_name));if(!p.is_active)name.append(el('span','Ausgetreten / inaktiv','membership-status former'));else if(!p.is_member)name.append(el('span','Gastprofil','membership-status'));tr.append(name,el('td',p.username||'–'));
   const role=p.username?(p.role||'member'):'none',caption={admin:'ADMIN',tournament:'TURNIERACCOUNT',member:'MITGLIED',none:'KEIN ZUGANG'}[role]||'UNBEKANNT';
   const right=el('td'),badge=el('span',caption,'member-role-badge role-'+role);right.append(badge);tr.append(right);
   tr.append(el('td',p.username?(p.is_enabled?'Aktiv':'Gesperrt'):'–'));
   const actions=el('td'),box=el('div',undefined,'row-actions');
-  if(amAdmin()&&!p.username)box.append(action('Zugang erstellen',()=>newAccountForPlayer(p),'subtle'));
-  if(amAdmin()&&p.username){box.append(action('Recht ändern',()=>editMemberRole(p),'subtle'));
-    box.append(action(p.is_enabled?'Sperren':'Freigeben',async()=>{
+  if(amAdmin()&&p.is_active){
+   if(!p.username)box.append(action('Zugang erstellen',()=>newAccountForPlayer(p),'subtle'));
+   if(p.username){box.append(action('Recht ändern',()=>editMemberRole(p),'subtle'));
+     box.append(action(p.is_enabled?'Sperren':'Freigeben',async()=>{
       const desired=!p.is_enabled;
       if(!await approve('Kontozugang ändern',(desired?'Zugang von ':'Zugang für ')+p.display_name+(desired?' wieder aktivieren?':' deaktivieren? Das Mitglied wird auf allen Geräten abgemeldet.')))return;
       try{await api('/accounts/'+p.account_id,{is_enabled:desired});await loadPlayers();notice('Kontostatus geändert.')}catch(e){notice(e.message,true)}
-    },'subtle'));
+     },'subtle'));
+   }
+  }
+  if(amAdmin()&&p.id!==user.player_id){
+    if(p.is_active&&p.is_member)box.append(action('Austritt',()=>changeMembership(p,false),'danger'));
+    else box.append(action(p.is_active?'Mitglied aufnehmen':'Reaktivieren',()=>changeMembership(p,true),'primary'));
   }
   actions.append(box);tr.append(actions);return tr;
  });
@@ -392,7 +420,9 @@ $('statResetAll').onclick=async()=>{
 };
 
 $('memberSearch').oninput=()=>{memberPage=0;renderPlayers()};
-function fillPlayerSelect(id,blank){const host=$(id);clear(host);if(blank)host.append(new Option('Turnierkonto ohne Spieler',''));for(const p of players)host.append(new Option(p.display_name,p.id))}
+$('memberStatusFilter').onchange=()=>{memberPage=0;renderPlayers()};
+$('memberAdd').onclick=createMemberFromList;
+function fillPlayerSelect(id,blank){const host=$(id);clear(host);if(blank)host.append(new Option('Turnierkonto ohne Spieler',''));for(const p of players.filter(p=>id!=='accountPlayer'||p.is_active))host.append(new Option(p.display_name,p.id))}
 async function loadSystemDiagnostics(){
  const host=$('systemDiagnosticsResult');if(!host)return;
  clear(host);
@@ -1092,7 +1122,7 @@ async function openCompetition(id){
   const h=el('div');h.append(el('span',kindNames[c.kind]||c.kind,'eyebrow'),el('h2',c.title));
   const summary=el('div',undefined,'competition-chips');
   const played=selected.matches.filter(m=>m.status==='finished').length;
-  for(const x of [selected.entries.length+' Teilnehmer',played+' / '+selected.matches.length+' gespielt',c.status])summary.append(el('span',x,'chip'));
+  for(const x of [(c.kind==='ladder'?selected.entries.filter(e=>e.status==='active').length:selected.entries.length)+' Teilnehmer',played+' / '+selected.matches.length+' gespielt',c.status])summary.append(el('span',x,'chip'));
   if(c.kind==='ladder'&&c.rules?.final_competition_id){h.append(action('Finalturnier öffnen',()=>openCompetition(c.rules.final_competition_id),'primary'));}
   h.append(summary);header.append(h,action('← Alle Wettbewerbe',()=>{$('competitionDetail').hidden=true;loadCompetitions()},'subtle'));host.append(header);
   const firstPhase=selected.phases?.[0];
@@ -1286,22 +1316,32 @@ async function openCompetition(id){
       const controls=el('div',undefined,'ladder-filters'),area=el('div'),history=el('section',undefined,'ladder-history');
       const filter=picker([['all','Alle Spieler'],['eligible','Mindestbedingungen erfüllt'],['qualified','Aktuelle Finalplätze']],
         'all',()=>draw());controls.append(el('label','Rangliste filtern'),filter);wrap.append(controls,area,history);
+      let historyRequest=0;
+      function closeHistory(){historyRequest++;clear(history)}
       async function showPlayerHistory(row){
-       clear(history);history.append(el('h3','Ladder-Spiele · '+row.display_name),el('p','Alle gewerteten Ergebnisse und die ELO-Entwicklung dieses Spielers.','helper'));
-       const close=action('Schließen',()=>clear(history),'subtle');history.append(close);
+       const request=++historyRequest;clear(history);
+       const bar=el('div',undefined,'ladder-history-heading');bar.append(el('h3','Ladder-Spiele · '+row.display_name),action('Schließen',closeHistory,'subtle'));history.append(bar);
+       const content=el('div');content.append(el('p','Spiele werden geladen …','helper'));history.append(content);
        try{
         const details=await api('/competitions/'+id+'/players/'+row.player_id+'/history');
-        if(!details.matches.length)history.append(el('p','Noch keine abgeschlossenen Spiele.','helper'));
-        for(const m of details.matches){const x=el('article',undefined,'ladder-history-match');
-          x.append(el('span',(m.finished_at?new Date(m.finished_at).toLocaleDateString('de-DE'):'Ohne Datum')+' · '+m.opponent),
-           el('b',m.result+' · '+m.score),el('strong',m.elo_change===null?'ELO noch nicht berechnet':signed(Number(m.elo_change).toFixed(1))+' ELO'),
-           el('small',m.elo_before===null?'Kein ELO-Datensatz':'ELO '+Number(m.elo_before).toFixed(1)+' → '+Number(m.elo_after).toFixed(1)+' · Gegner vor Spiel: '+(m.opponent_elo??'–')));
-          x.append(action('Matchstatistik',()=>openMatchReport(m.id,id),'subtle'));history.append(x)
-        }
-       }catch(e){history.append(el('p',e.message,'error'))}
-       history.scrollIntoView({block:'nearest',behavior:'smooth'});
+        if(request!==historyRequest)return;
+        clear(content);
+        if(!details.matches.length){content.append(el('p','Noch keine abgeschlossenen Spiele.','helper'));return}
+        const host=el('div',undefined,'table-frame scroll ladder-history-table-wrap');content.append(host);
+        const scoreFormat=x=>x===null||x===undefined?'–':Number(x).toLocaleString('de-DE',{minimumFractionDigits:1,maximumFractionDigits:1});
+        makeTable(host,['Datum','Gegner','Ergebnis','Δ ELO','ELO vorher → nachher','Gegner-ELO','Statistik'],details.matches,m=>{
+         const tr=el('tr'),date=m.finished_at||m.created_at;
+         tr.append(el('td',date?new Date(date).toLocaleDateString('de-DE'):'–'),el('td',m.opponent));
+         const result=el('td');result.append(el('span',m.result,'history-result '+({S:'win',N:'loss',U:'draw'}[m.result]||'')),el('strong',m.score));tr.append(result);
+         const delta=m.elo_change===null||m.elo_change===undefined?null:Number(m.elo_change);
+         tr.append(el('td',delta===null?'–':(delta>0?'+':'')+scoreFormat(delta),'history-elo '+(delta>0?'win':delta<0?'loss':'')),el('td',scoreFormat(m.elo_before)+' → '+scoreFormat(m.elo_after)),el('td',scoreFormat(m.opponent_elo)));
+         const stat=el('td'),open=action('Details',()=>openMatchReport(m.id,id),'subtle');open.setAttribute('aria-label','Matchstatistik gegen '+m.opponent+' öffnen');stat.append(open);tr.append(stat);return tr;
+        });
+        host.firstElementChild.classList.add('ladder-history-table');
+       }catch(e){if(request===historyRequest){clear(content);content.append(el('p',e.message,'error'))}}
+       if(request===historyRequest)history.scrollIntoView({block:'nearest',behavior:'smooth'});
       }
-      function draw(){clear(area);clear(history);
+      function draw(){clear(area);closeHistory();
        const rows=data.rows.filter(r=>filter.value==='all'||(filter.value==='eligible'&&r.eligible)||(filter.value==='qualified'&&r.qualified));
        const info=el('p',`${data.eligible_count} erfüllen die Mindestbedingungen · ${data.qualified_count} derzeit auf einem Finalplatz. Die Platzierung ist bis Saisonende vorläufig.`,'helper');area.append(info);
        if(!rows.length){area.append(el('p','Noch keine Spieler mit dieser Qualifikation.','empty'));return}
@@ -1698,7 +1738,7 @@ async function openCompetition(id){
     const management=el('div',undefined,'management-grid');box.append(management);
     function panel(title,description){const panel=el('section',undefined,'manage-card');panel.append(el('h3',title),el('p',description,'helper'));management.append(panel);return panel}
     const people=panel('Teilnehmer','Mitglieder hinzufügen, einteilen und Austritte verwalten.');
-    const free=players.filter(p=>!selected.entries.some(e=>e.player_id===p.id));
+    const free=players.filter(p=>p.is_active&&!selected.entries.some(e=>e.player_id===p.id));
     const add=picker([['','Mitglied auswählen'],...free.map(p=>[p.id,p.display_name])],'',()=>{});
     const addRow=el('div',undefined,'filterline');addRow.append(add,action('Hinzufügen',async()=>{
       if(!add.value)return notice('Bitte ein Mitglied wählen',true);
@@ -1897,7 +1937,7 @@ function statisticsPanels(host,stats,h2h,scope){
 $('statsBackToProfiles').onclick=()=>{$('statistics').classList.remove('detail-open');$('statsDetail').hidden=true};
 $('statsProfileSearch').oninput=()=>{statProfilePage=0;renderStatisticsProfiles()};
 $('statsLoad').onclick=loadProfileStatistics;
-$('memberForm').onsubmit=async e=>{e.preventDefault();if(!amAdmin())return;try{await api('/players',formData(e.target));e.target.reset();await loadPlayers();notice('Mitglied erstellt')}catch(err){notice(err.message,true)}};
+$('memberForm').onsubmit=async e=>{e.preventDefault();if(!amAdmin())return;try{const r=await api('/players',formData(e.target));e.target.reset();await loadPlayers();fillPlayerSelect('accountPlayer',true);notice('Mitglied erstellt · '+r.enrolled_ladders+' aktive Ladder-Saison(en)')}catch(err){notice(err.message,true)}};
 $('accountForm').onsubmit=async e=>{e.preventDefault();try{await api('/accounts',formData(e.target));e.target.reset();notice('Konto erstellt. Erstpasswort nur direkt an die betreffende Person weitergeben.')}catch(err){notice(err.message,true)}};
 const migrationPanel=el('div',undefined,'panel');migrationPanel.append(el('h2','Vorhandene League und Profile übernehmen'),el('p','Übernahme erfolgt ausdrücklich als Kopie nach Neon. Die alte League bleibt unverändert.'));migrationPanel.append(btn('Aktive Google-Sheets-Profile nach Neon kopieren',async()=>{if(!await approve('Profile importieren','Aktive Profile nach Neon kopieren?'))return;try{const result=await api('/legacy/sync-profiles',{});notice(result.synced_active_profiles+' Profile kopiert');await loadPlayers()}catch(e){notice(e.message,true)}}));migrationPanel.append(btn('League-Migration: Vorschau',async()=>{try{const result=await api('/legacy/preview');if(!result.leagues.length){notice('Keine alten Liga-Snapshots gefunden');return}const d=await configure('League-Kopie nach Neon',[{name:'legacy_id',label:'Quellliga',type:'select',required:true,options:result.leagues.map(l=>[l.legacy_id,l.name+' ('+l.completed+'/'+l.fixtures+' gespielt)'])}],'Kopie prüfen');if(!d)return;
 const choice=d.legacy_id;const source=result.leagues.find(l=>l.legacy_id===choice);
